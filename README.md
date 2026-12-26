@@ -1,6 +1,6 @@
 # StratChat IM
 
-Web 客户端和 Cloudflare Worker 共用消息协议。Apple 客户端位于同级的 `stratchat_apple`，底层同步与本地存储位于 `stratchat_core`。
+Web 客户端和 Cloudflare Worker 共用消息协议。原生客户端与 C++20 核心引擎位于同级的 `stratchat_client` 仓库（包含 `stratchat_core` 与 `stratchat_apple`）。
 
 ## 开发和测试
 
