@@ -27,6 +27,10 @@
 		{
 			"binding": "MEDIA",
 			"bucket_name": "stratchat-media"
+		},
+		{
+			"binding": "RELEASES",
+			"bucket_name": "stratchat-releases"
 		}
 	],
 	"durable_objects": {

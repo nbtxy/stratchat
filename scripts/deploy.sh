@@ -63,8 +63,9 @@ if [[ "$CURRENT_D1_ID" != "$D1_ID" ]]; then
 	' "$D1_ID"
 fi
 
-echo "==> 2. Ensuring Cloudflare R2 bucket (stratchat-media)..."
+echo "==> 2. Ensuring Cloudflare R2 buckets (stratchat-media, stratchat-releases)..."
 npx wrangler r2 bucket info stratchat-media >/dev/null 2>&1 || npx wrangler r2 bucket create stratchat-media
+npx wrangler r2 bucket info stratchat-releases >/dev/null 2>&1 || npx wrangler r2 bucket create stratchat-releases
 
 echo "==> 3. Building Worker + Web SPA..."
 npm run build

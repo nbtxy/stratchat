@@ -625,6 +625,12 @@
 }
 
 /* Platforms */
+.landing-grid-2 {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 20px;
+}
+
 .landing-platform-card {
 	padding: 26px;
 	border-radius: 16px;
@@ -633,6 +639,24 @@
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
+}
+
+.landing-platform-meta {
+	margin: -10px 0 16px;
+	font-size: 12.5px;
+	color: #6b7280;
+}
+
+.landing-platform-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+
+@media (max-width: 760px) {
+	.landing-grid-2 {
+		grid-template-columns: 1fr;
+	}
 }
 
 .landing-platform-card.featured {

@@ -6,6 +6,7 @@ import type { UserInboxDO } from "./do/UserInboxDO";
 export interface Env {
 	DB: D1Database;
 	MEDIA: R2Bucket;
+	RELEASES: R2Bucket;
 	R2_ACCOUNT_ID?: string;
 	R2_ACCESS_KEY_ID?: string;
 	R2_SECRET_ACCESS_KEY?: string;

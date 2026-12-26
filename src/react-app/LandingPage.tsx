@@ -1,8 +1,10 @@
 import { useState, type MouseEvent } from "react";
 import { locale, t, useLanguage } from "./i18n";
+import { formatReleaseSize, useReleases } from "./useReleases";
 import "./landing.css";
 
 const GITHUB_URL = "https://github.com/nbtxy/stratchat";
+const CLIENT_GITHUB_URL = "https://github.com/nbtxy/stratchat_client";
 const CLONE_CMD = "git clone https://github.com/nbtxy/stratchat.git";
 
 interface LandingPageProps {
@@ -19,6 +21,16 @@ export function LandingPage({ onOpenWeb }: LandingPageProps) {
 	const { select } = useLanguage();
 	const currentLang = locale();
 	const [copied, setCopied] = useState(false);
+	const releases = useReleases();
+	const macRelease = releases.macos;
+	const otherReleases = [
+		{ key: "android", label: "Android .apk", artifact: releases.android },
+		{ key: "windows", label: "Windows", artifact: releases.windows },
+		{ key: "linuxDeb", label: "Linux .deb", artifact: releases.linuxDeb },
+		{ key: "linuxAppImage", label: "Linux AppImage", artifact: releases.linuxAppImage },
+	].filter((item): item is { key: string; label: string; artifact: NonNullable<typeof item.artifact> } =>
+		Boolean(item.artifact),
+	);
 
 	function handleOpenWeb(e: MouseEvent<HTMLAnchorElement>) {
 		if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -94,6 +106,18 @@ export function LandingPage({ onOpenWeb }: LandingPageProps) {
 											strokeLinejoin="round"
 										/>
 									</svg>
+								</a>
+								<a className="landing-btn landing-btn-secondary" href="#platforms">
+									<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+										<path
+											d="M12 3v12m0 0-4.5-4.5M12 15l4.5-4.5M4 19h16"
+											stroke="currentColor"
+											strokeWidth="1.8"
+											strokeLinecap="round"
+											strokeLinejoin="round"
+										/>
+									</svg>
+									{macRelease ? t("landing.hero.ctaDownloadMac") : t("landing.hero.ctaDownload")}
 								</a>
 								<a
 									className="landing-btn landing-btn-secondary"
@@ -335,7 +359,7 @@ export function LandingPage({ onOpenWeb }: LandingPageProps) {
 							<h2>{t("landing.platforms.title")}</h2>
 							<p>{t("landing.platforms.subtitle")}</p>
 						</div>
-						<div className="landing-grid-3">
+						<div className="landing-grid-2">
 							<article className="landing-platform-card featured">
 								<div className="landing-platform-top">
 									<h3>{t("landing.platform.webTitle")}</h3>
@@ -346,15 +370,57 @@ export function LandingPage({ onOpenWeb }: LandingPageProps) {
 									{t("landing.platform.webAction")}
 								</a>
 							</article>
+							<article className={`landing-platform-card${macRelease ? " featured" : ""}`}>
+								<div className="landing-platform-top">
+									<h3>{t("landing.platform.macTitle")}</h3>
+									<span className={`landing-status${macRelease ? " ready" : ""}`}>
+										{macRelease ? `v${macRelease.version}` : t("landing.platform.statusSource")}
+									</span>
+								</div>
+								<p>{t("landing.platform.macDesc")}</p>
+								{macRelease ? (
+									<>
+										<div className="landing-platform-meta">
+											{t("landing.platform.macMeta")} · {formatReleaseSize(macRelease.size)}
+										</div>
+										<div className="landing-platform-actions">
+											<a
+												className="landing-btn landing-btn-primary landing-btn-sm"
+												href={macRelease.url}
+												download={macRelease.filename}
+											>
+												{t("landing.platform.macDownload")}
+											</a>
+											<a
+												className="landing-btn landing-btn-secondary landing-btn-sm"
+												href={CLIENT_GITHUB_URL}
+												target="_blank"
+												rel="noreferrer"
+											>
+												{t("landing.platform.appleAction")}
+											</a>
+										</div>
+									</>
+								) : (
+									<a
+										className="landing-btn landing-btn-secondary landing-btn-sm"
+										href={CLIENT_GITHUB_URL}
+										target="_blank"
+										rel="noreferrer"
+									>
+										{t("landing.platform.appleAction")}
+									</a>
+								)}
+							</article>
 							<article className="landing-platform-card">
 								<div className="landing-platform-top">
-									<h3>{t("landing.platform.appleTitle")}</h3>
+									<h3>{t("landing.platform.iosTitle")}</h3>
 									<span className="landing-status">{t("landing.platform.statusSource")}</span>
 								</div>
-								<p>{t("landing.platform.appleDesc")}</p>
+								<p>{t("landing.platform.iosDesc")}</p>
 								<a
 									className="landing-btn landing-btn-secondary landing-btn-sm"
-									href={GITHUB_URL}
+									href={CLIENT_GITHUB_URL}
 									target="_blank"
 									rel="noreferrer"
 								>
@@ -364,17 +430,36 @@ export function LandingPage({ onOpenWeb }: LandingPageProps) {
 							<article className="landing-platform-card">
 								<div className="landing-platform-top">
 									<h3>{t("landing.platform.moreTitle")}</h3>
-									<span className="landing-status">{t("landing.platform.statusUpcoming")}</span>
+									<span className={`landing-status${otherReleases.length > 0 ? " ready" : ""}`}>
+										{otherReleases.length > 0
+											? t("landing.platform.statusReady")
+											: t("landing.platform.statusUpcoming")}
+									</span>
 								</div>
 								<p>{t("landing.platform.moreDesc")}</p>
-								<a
-									className="landing-btn landing-btn-secondary landing-btn-sm"
-									href={GITHUB_URL}
-									target="_blank"
-									rel="noreferrer"
-								>
-									{t("landing.platform.moreAction")}
-								</a>
+								{otherReleases.length > 0 ? (
+									<div className="landing-platform-actions">
+										{otherReleases.map(({ key, label, artifact }) => (
+											<a
+												key={key}
+												className="landing-btn landing-btn-primary landing-btn-sm"
+												href={artifact.url}
+												download={artifact.filename}
+											>
+												{label} (v{artifact.version})
+											</a>
+										))}
+									</div>
+								) : (
+									<a
+										className="landing-btn landing-btn-secondary landing-btn-sm"
+										href={CLIENT_GITHUB_URL}
+										target="_blank"
+										rel="noreferrer"
+									>
+										{t("landing.platform.moreAction")}
+									</a>
+								)}
 							</article>
 						</div>
 					</div>

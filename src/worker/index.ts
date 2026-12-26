@@ -15,6 +15,7 @@ import { authRoutes } from "./routes/auth";
 import { conversationRoutes } from "./routes/conversations";
 import { deviceRoutes } from "./routes/devices";
 import { friendRoutes } from "./routes/friends";
+import { releaseRoutes } from "./routes/releases";
 
 const app = new Hono<AppEnv>();
 
@@ -42,6 +43,7 @@ app.route("/api/v1/media", mediaRoutes);
 app.route("/api/v1/devices", deviceRoutes);
 app.route("/api/v1/friends", friendRoutes);
 app.route("/api/v1/conversations", conversationRoutes);
+app.route("/", releaseRoutes);
 app.get("/.well-known/apple-app-site-association", (c) => {
 	const teamId = c.env.APPLE_TEAM_ID?.trim() || c.env.APNS_TEAM_ID?.trim() || "";
 	const iosBundleId = c.env.IOS_BUNDLE_ID?.trim() || IOS_BUNDLE_ID;
