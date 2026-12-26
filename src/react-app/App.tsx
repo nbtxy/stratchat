@@ -8,7 +8,7 @@ import { FriendsView } from "./FriendsView";
 import { SettingsView } from "./SettingsView";
 import "./workspace.css";
 
-export function App() {
+export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 	const model = useAppViewModel();
 	const [groupStep, setGroupStep] = useState<"info" | "invite" | "rename" | "remove">("info");
 	const groupOpen = model.page === "workspace" ? model.group : null;
@@ -61,6 +61,25 @@ export function App() {
 							: otpSent ? t("auth.resend") : t("auth.sendCode")}
 					</button>
 					{error && <p style={{ color: "#dc2626", fontSize: 13 }}>{error}</p>}
+					{onBackHome && (
+						<a
+							href="/"
+							onClick={(e) => {
+								if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+								e.preventDefault();
+								onBackHome();
+							}}
+							style={{
+								display: "inline-block",
+								marginTop: 14,
+								fontSize: 13,
+								color: "#6b707f",
+								textDecoration: "none",
+							}}
+						>
+							← {t("landing.nav.backHome")}
+						</a>
+					)}
 				</div>
 			</main>
 		);

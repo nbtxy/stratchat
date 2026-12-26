@@ -47,6 +47,12 @@ const profileSchema = z.object({
 	avatar_url: z.string().max(180000).startsWith(avatarDataPrefix).nullable().optional(),
 });
 
+function defaultDisplayNameFromEmail(email: string): string {
+	const at = email.indexOf("@");
+	const prefix = (at > 0 ? email.slice(0, at) : email).trim();
+	return (prefix || email).slice(0, 64);
+}
+
 function isReviewBypass(env: Env, email: string): boolean {
 	const reviewEmail = env.REVIEW_EMAIL?.trim().toLowerCase();
 	const reviewOtp = env.REVIEW_OTP?.trim();
@@ -159,14 +165,23 @@ authRoutes.post("/email/verify", validateBody(verifySchema), async (c) => {
 
 	if (!user) {
 		const userId = prefixedId("usr");
+		const displayName = defaultDisplayNameFromEmail(email);
 		await db.insert(users).values({
 			userId,
 			email,
+			displayName,
 			avatarUrl: null,
 			createdAt: now,
 			lastLoginAt: now,
 		});
 		user = await db.select().from(users).where(eq(users.userId, userId)).get();
+	} else if (!user.displayName) {
+		const displayName = defaultDisplayNameFromEmail(email);
+		await db
+			.update(users)
+			.set({ displayName, lastLoginAt: now })
+			.where(eq(users.userId, user.userId));
+		user = { ...user, displayName, lastLoginAt: now };
 	} else {
 		await db.update(users).set({ lastLoginAt: now }).where(eq(users.userId, user.userId));
 	}

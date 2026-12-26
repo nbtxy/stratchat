@@ -121,8 +121,9 @@ async function main() {
 	await test("Email OTP login for Alice & Bob + nickname setup", async () => {
 		alice = await loginEmail(`alice.${suffix}@example.com`, "macos");
 		bob = await loginEmail(`bob.${suffix}@example.com`, "ios");
-		assert.equal(alice.needs_profile_setup, true);
-		assert.equal(alice.user.display_name, null);
+		assert.equal(alice.needs_profile_setup, false);
+		assert.equal(alice.user.display_name, `alice.${suffix}`);
+		assert.equal(bob.user.display_name, `bob.${suffix}`);
 
 		const p1 = await api<{ user: { display_name: string } }>("/api/v1/auth/profile", {
 			method: "PATCH",
