@@ -121,6 +121,10 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 		removing,
 		setRemoval,
 		removeChat,
+		leavingCandidate,
+		leavingGroup,
+		setLeavingCandidate,
+		leaveGroup,
 		group,
 		groupChat,
 		isGroupOwner,
@@ -164,6 +168,35 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 							"chat.removeConfirm",
 							chatTitle(removal, user.user_id),
 						)}
+					</p>
+				</Sheet>
+			)}
+			{leavingCandidate && (
+				<Sheet
+					title={t("group.leave")}
+					busy={leavingGroup}
+					close={() => setLeavingCandidate(null)}
+					footer={
+						<>
+							<button disabled={leavingGroup} onClick={() => setLeavingCandidate(null)}>
+								{t("common.cancel")}
+							</button>
+							<button
+								className="danger"
+								disabled={leavingGroup}
+								onClick={() => leaveGroup(leavingCandidate)}
+							>
+								{leavingGroup ? t("group.leaving") : t("group.leave")}
+							</button>
+						</>
+					}
+				>
+					<p>
+						{leavingCandidate.members.some(
+							(m) => m.principal_id === user.user_id && m.role === "owner",
+						) && leavingCandidate.members.length > 1
+							? t("group.leaveOwnerConfirm")
+							: t("group.leaveConfirm")}
 					</p>
 				</Sheet>
 			)}
@@ -298,6 +331,16 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 								}}
 							>
 								{t("chat.remove")}
+							</button>
+							<button
+								type="button"
+								className="groupDangerBtn"
+								onClick={() => {
+									route({ type: "dismiss" });
+									setLeavingCandidate(groupChat);
+								}}
+							>
+								{t("group.leave")}
 							</button>
 						</>
 					)}

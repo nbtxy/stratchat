@@ -23,3 +23,40 @@ export async function notifyOnlineMembers(
 		}),
 	);
 }
+
+export async function notifyProfileUpdated(env: Env, userId: string): Promise<void> {
+	const [chatPeers, friendPeers] = await Promise.all([
+		env.DB.prepare(
+			`SELECT DISTINCT m2.user_id
+			 FROM conversation_members m1
+			 JOIN conversation_members m2 ON m2.conversation_id = m1.conversation_id
+			 JOIN inbox_presence p ON p.user_id = m2.user_id
+			 WHERE m1.user_id = ?`,
+		)
+			.bind(userId)
+			.all<{ user_id: string }>(),
+		env.DB.prepare(
+			`SELECT DISTINCT
+			   CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END AS user_id
+			 FROM friendships f
+			 JOIN inbox_presence p
+			   ON p.user_id = CASE WHEN f.requester_id = ? THEN f.addressee_id ELSE f.requester_id END
+			 WHERE f.status = 'accepted' AND (f.requester_id = ? OR f.addressee_id = ?)`,
+		)
+			.bind(userId, userId, userId, userId)
+			.all<{ user_id: string }>(),
+	]);
+
+	await Promise.allSettled([
+		...chatPeers.results.map(({ user_id }) =>
+			env.USER_INBOX.get(env.USER_INBOX.idFromName(user_id)).pushEvent("conversation.members", {
+				user_id: userId,
+			}),
+		),
+		...friendPeers.results.map(({ user_id }) =>
+			env.USER_INBOX.get(env.USER_INBOX.idFromName(user_id)).pushEvent("friend.updated", {
+				user_id: userId,
+			}),
+		),
+	]);
+}

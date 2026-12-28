@@ -5,6 +5,7 @@ import { z } from "zod";
 import { emailOtps, sessions, users } from "../db/schema";
 import type { AppEnv, Env } from "../env";
 import { avatarDataPrefix, storeAvatar, deleteAvatar } from "../lib/avatar";
+import { notifyProfileUpdated } from "../lib/inbox";
 import { clientIp, getAuth, requireUser } from "../lib/auth";
 import { generateSixDigitCode, prefixedId, randomToken, sha256Hex, timingSafeEqual } from "../lib/crypto";
 import { EmailSendError, sendLoginCodeEmail } from "../lib/email";
@@ -219,6 +220,7 @@ authRoutes.post("/email/verify", validateBody(verifySchema), async (c) => {
 			avatar_url: user.avatarUrl,
 		},
 		needs_profile_setup: !user.displayName,
+		feedback_group_enabled: Boolean(c.env.FEEDBACK_GROUP_ID?.trim()),
 		access_token: access.token,
 		expires_at: access.expiresAt,
 		refresh_token: refreshToken,
@@ -295,6 +297,7 @@ authRoutes.get("/me", requireUser, async (c) => {
 			avatar_url: user.avatarUrl,
 		},
 		needs_profile_setup: !user.displayName,
+		feedback_group_enabled: Boolean(c.env.FEEDBACK_GROUP_ID?.trim()),
 		sessions: activeSessions,
 	});
 });
@@ -321,6 +324,9 @@ authRoutes.patch("/profile", requireUser, validateBody(profileSchema), async (c)
 	if (old?.avatar) c.executionCtx.waitUntil(deleteAvatar(c.env, old.avatar));
 
 	const updated = await db.select().from(users).where(eq(users.userId, auth.userId)).get();
+	if (updated) {
+		c.executionCtx.waitUntil(notifyProfileUpdated(c.env, auth.userId));
+	}
 
 	return c.json({
 		user: updated

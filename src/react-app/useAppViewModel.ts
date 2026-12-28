@@ -57,6 +57,10 @@ export function useAppViewModel() {
 
 	const [removal, setRemoval] = useState<Conversation | null>(null);
 	const [removing, setRemoving] = useState(false);
+	const [leavingCandidate, setLeavingCandidate] = useState<Conversation | null>(null);
+	const [leavingGroup, setLeavingGroup] = useState(false);
+	const [feedbackGroupEnabled, setFeedbackGroupEnabled] = useState(false);
+	const [joiningFeedbackGroup, setJoiningFeedbackGroup] = useState(false);
 	const [renamingGroup, setRenamingGroup] = useState(false);
 	const [removingMembers, setRemovingMembers] = useState(false);
 	const [groupInviteCopied, setGroupInviteCopied] = useState(false);
@@ -122,9 +126,13 @@ export function useAppViewModel() {
 
 	useEffect(() => {
 		if (!loadSession()) return setLoading(false);
-		void apiFetch<{ user: User }>("/api/v1/auth/me")
-			.then(me => setUser(me.user))
-			.catch(report).finally(() => setLoading(false));
+		void apiFetch<{ user: User; feedback_group_enabled?: boolean }>("/api/v1/auth/me")
+			.then((me) => {
+				setUser(me.user);
+				setFeedbackGroupEnabled(Boolean(me.feedback_group_enabled));
+			})
+			.catch(report)
+			.finally(() => setLoading(false));
 	}, []);
 	useEffect(() => {
 		if (!groupInviteCode || groupInviteHandled.current || !user?.display_name) return;
@@ -270,6 +278,7 @@ export function useAppViewModel() {
 				session_id: string;
 				access_token: string;
 				refresh_token: string;
+				feedback_group_enabled?: boolean;
 			}>("/api/v1/auth/email/verify", {
 				body: { email, code, platform: "web", device_name: "Web Browser" },
 				auth: false,
@@ -281,6 +290,7 @@ export function useAppViewModel() {
 				userId: res.user.user_id,
 			});
 			setUser(res.user);
+			setFeedbackGroupEnabled(Boolean(res.feedback_group_enabled));
 		} catch (err) {
 			report(err);
 		}
@@ -496,6 +506,21 @@ export function useAppViewModel() {
 				await refreshWorkspace();
 			}
 		});
+	const leaveGroup = (chat: Conversation) =>
+		run(async () => {
+			setLeavingGroup(true);
+			try {
+				await apiFetch("/api/v1/conversations/" + chat.conversation_id + "/leave", {
+					method: "POST",
+				});
+				setSearch("");
+				if (activeConvId === chat.conversation_id) route({ type: "tab", tab: "chats" });
+			} finally {
+				setLeavingGroup(false);
+				setLeavingCandidate(null);
+				await refreshWorkspace();
+			}
+		});
 	const startChat = (id: string) => {
 		const existing = conversations.find(
 			(c) => c.type === "dm_human" && c.members.some((m) => m.principal_id === id),
@@ -512,6 +537,21 @@ export function useAppViewModel() {
 			await refreshChats();
 			setSearch("");
 			selectChat(dm.conversation_id);
+		});
+	};
+	const joinFeedbackGroup = () => {
+		if (joiningFeedbackGroup) return;
+		run(async () => {
+			setJoiningFeedbackGroup(true);
+			try {
+				const res = await apiFetch<{ conversation_id: string }>("/api/v1/conversations/feedback/join", {
+					method: "POST",
+				});
+				await refreshChats();
+				selectChat(res.conversation_id);
+			} finally {
+				setJoiningFeedbackGroup(false);
+			}
 		});
 	};
 	const loggedOut = () =>
@@ -621,6 +661,10 @@ export function useAppViewModel() {
 		removing,
 		setRemoval,
 		removeChat,
+		leavingCandidate,
+		leavingGroup,
+		setLeavingCandidate,
+		leaveGroup,
 		group,
 		groupChat,
 		isGroupOwner,
@@ -661,7 +705,29 @@ export function useAppViewModel() {
 			handleSendMessage,
 		},
 		contacts: { ...contacts, startChat, friends, incomingFriends, outgoing },
-		settings: { name, user, setUser, language, setError, loggedOut },
+		settings: {
+			name,
+			user,
+			setUser: (next: User) => {
+				setUser(next);
+				setConversations((prev) =>
+					prev.map((conv) => ({
+						...conv,
+						members: conv.members.map((m) =>
+							m.principal_id === next.user_id
+								? { ...m, display_name: next.display_name, avatar_url: next.avatar_url }
+								: m,
+						),
+					})),
+				);
+			},
+			language,
+			setError,
+			loggedOut,
+			feedbackGroupEnabled,
+			joiningFeedbackGroup,
+			joinFeedbackGroup,
+		},
 	} as const;
 }
 

@@ -361,6 +361,67 @@ conversationRoutes.post("/:conversationId/members/remove", validateBody(removeMe
 	return c.json({ ok: true, conversation_id: conversationId, removed_user_ids: targets });
 });
 
+conversationRoutes.post("/:conversationId/leave", async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const db = c.get("db");
+
+	const membership = await assertMember(db, conversationId, auth.userId);
+	const conv = await db
+		.select()
+		.from(conversations)
+		.where(eq(conversations.conversationId, conversationId))
+		.get();
+	if (!conv || conv.type !== "group") {
+		throw new ApiError(400, "invalid_request");
+	}
+
+	await db
+		.delete(conversationMembers)
+		.where(
+			and(
+				eq(conversationMembers.conversationId, conversationId),
+				eq(conversationMembers.userId, auth.userId),
+			),
+		);
+
+	let newOwnerUserId: string | null = null;
+	if (membership.role === "owner") {
+		const nextOwner = await c.env.DB.prepare(
+			`SELECT user_id FROM conversation_members
+			 WHERE conversation_id = ?
+			 ORDER BY joined_at ASC, user_id ASC
+			 LIMIT 1`,
+		)
+			.bind(conversationId)
+			.first<{ user_id: string }>();
+		if (nextOwner?.user_id) {
+			newOwnerUserId = nextOwner.user_id;
+			await c.env.DB.prepare(
+				`UPDATE conversation_members SET role = 'owner'
+				 WHERE conversation_id = ? AND user_id = ?`,
+			)
+				.bind(conversationId, newOwnerUserId)
+				.run();
+		}
+	}
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	c.executionCtx.waitUntil(stub.disconnectUser(auth.userId).catch(() => {}));
+	const inbox = c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(auth.userId));
+	c.executionCtx.waitUntil(
+		inbox.pushEvent("conversation.members", { conversation_id: conversationId }).catch(() => {}),
+	);
+	c.executionCtx.waitUntil(
+		notifyOnlineMembers(c.env, conversationId, "conversation.members", { conversation_id: conversationId }),
+	);
+	return c.json({
+		ok: true,
+		conversation_id: conversationId,
+		new_owner_user_id: newOwnerUserId,
+	});
+});
+
 conversationRoutes.patch("/:conversationId", validateBody(renameGroupSchema), async (c) => {
 	const auth = getAuth(c);
 	const conversationId = c.req.param("conversationId");
@@ -416,6 +477,74 @@ conversationRoutes.post("/:conversationId/invite", async (c) => {
 		auth.userId,
 	);
 	return c.json({ conversation_id: conversationId, code, expires_at: expiresAt });
+});
+
+conversationRoutes.post("/feedback/join", async (c) => {
+	const auth = getAuth(c);
+	const feedbackGroupId = c.env.FEEDBACK_GROUP_ID?.trim();
+	if (!feedbackGroupId) {
+		throw new ApiError(404, "invalid_invite");
+	}
+	const db = c.get("db");
+	const conv = await db
+		.select()
+		.from(conversations)
+		.where(eq(conversations.conversationId, feedbackGroupId))
+		.get();
+	if (!conv || conv.type !== "group") {
+		throw new ApiError(404, "invalid_invite");
+	}
+
+	const existing = await db
+		.select({ userId: conversationMembers.userId })
+		.from(conversationMembers)
+		.where(
+			and(
+				eq(conversationMembers.conversationId, feedbackGroupId),
+				eq(conversationMembers.userId, auth.userId),
+			),
+		)
+		.get();
+
+	if (existing) {
+		await c.env.DB.prepare(
+			`UPDATE conversation_members SET hidden_through_seq = -1
+			 WHERE conversation_id = ? AND user_id = ? AND hidden_through_seq >= 0`,
+		)
+			.bind(feedbackGroupId, auth.userId)
+			.run();
+		return c.json({ ok: true, conversation_id: feedbackGroupId, already_member: true });
+	}
+
+	const now = Date.now();
+	const inserted = await c.env.DB.prepare(
+		`INSERT OR IGNORE INTO conversation_members (conversation_id, user_id, role, joined_at)
+		 SELECT ?, ?, 'member', ?
+		 WHERE (SELECT COUNT(*) FROM conversation_members WHERE conversation_id = ?) < ?`,
+	)
+		.bind(feedbackGroupId, auth.userId, now, feedbackGroupId, MAX_GROUP_MEMBERS)
+		.run();
+
+	if (!inserted.meta.changes) {
+		const check = await db
+			.select({ userId: conversationMembers.userId })
+			.from(conversationMembers)
+			.where(
+				and(
+					eq(conversationMembers.conversationId, feedbackGroupId),
+					eq(conversationMembers.userId, auth.userId),
+				),
+			)
+			.get();
+		if (!check) throw new ApiError(409, "group_full");
+	}
+
+	c.executionCtx.waitUntil(
+		notifyOnlineMembers(c.env, feedbackGroupId, "conversation.members", {
+			conversation_id: feedbackGroupId,
+		}),
+	);
+	return c.json({ ok: true, conversation_id: feedbackGroupId, already_member: false });
 });
 
 conversationRoutes.post("/groups/join", validateBody(joinGroupSchema), async (c) => {

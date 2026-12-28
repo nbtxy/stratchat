@@ -100,6 +100,10 @@
   "group.inviteFriends": "邀请好友",
   "group.inviteLinkCopied": "已复制",
   "group.inviteMembers": "邀请群成员",
+  "group.leave": "退出群聊",
+  "group.leaveConfirm": "退出后将不再接收该群消息。",
+  "group.leaveOwnerConfirm": "退出后群主将自动转让给最早加入的成员，你将不再接收该群消息。",
+  "group.leaving": "正在退出…",
   "group.memberCount": "%@ 位成员",
   "group.membersAndInvites": "成员与邀请",
   "group.membersHeader": "群成员 · %@",
@@ -204,6 +208,10 @@
   "settings.account": "我的账号",
   "settings.currentDevice": "当前设备",
   "settings.email": "邮箱",
+  "settings.feedback": "问题反馈",
+  "settings.feedbackAction": "加入官方群",
+  "settings.feedbackJoining": "正在加入…",
+  "settings.feedbackSubtitle": "加入官方反馈群交流与反馈问题",
   "settings.language": "语言",
   "settings.languageSystem": "跟随系统"
 }

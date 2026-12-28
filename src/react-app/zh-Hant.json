@@ -100,6 +100,10 @@
   "group.inviteFriends": "邀請好友",
   "group.inviteLinkCopied": "已複製",
   "group.inviteMembers": "邀請群組成員",
+  "group.leave": "退出群組",
+  "group.leaveConfirm": "退出後將不再接收此群組訊息。",
+  "group.leaveOwnerConfirm": "退出後群主將自動轉讓給最早加入的成員，你將不再接收此群組訊息。",
+  "group.leaving": "正在退出…",
   "group.memberCount": "%@ 位成員",
   "group.membersAndInvites": "成員與邀請",
   "group.membersHeader": "群組成員 · %@",
@@ -204,6 +208,10 @@
   "settings.account": "我的帳號",
   "settings.currentDevice": "這部裝置",
   "settings.email": "電子郵件",
+  "settings.feedback": "問題回報",
+  "settings.feedbackAction": "加入官方群",
+  "settings.feedbackJoining": "正在加入…",
+  "settings.feedbackSubtitle": "加入官方回報群交流與回報問題",
   "settings.language": "語言",
   "settings.languageSystem": "跟隨系統"
 }

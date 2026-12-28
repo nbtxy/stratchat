@@ -100,6 +100,10 @@
   "group.inviteFriends": "Invite Friends",
   "group.inviteLinkCopied": "Copied",
   "group.inviteMembers": "Invite Members",
+  "group.leave": "Leave Group",
+  "group.leaveConfirm": "You will no longer receive messages from this group.",
+  "group.leaveOwnerConfirm": "You will leave this group and ownership will transfer to the earliest member.",
+  "group.leaving": "Leaving…",
   "group.memberCount": "Members: %@",
   "group.membersAndInvites": "Members & Invites",
   "group.membersHeader": "Group Members · %@",
@@ -204,6 +208,10 @@
   "settings.account": "My Account",
   "settings.currentDevice": "This Device",
   "settings.email": "Email",
+  "settings.feedback": "Feedback",
+  "settings.feedbackAction": "Join Group",
+  "settings.feedbackJoining": "Joining…",
+  "settings.feedbackSubtitle": "Join the official StratChat feedback group",
   "settings.language": "Language",
   "settings.languageSystem": "System Default"
 }

@@ -26,6 +26,7 @@ export interface Env {
 	APPLE_TEAM_ID?: string;
 	IOS_BUNDLE_ID?: string;
 	MAC_BUNDLE_ID?: string;
+	FEEDBACK_GROUP_ID?: string;
 }
 
 export interface AuthContext {
