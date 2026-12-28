@@ -63,6 +63,7 @@
   "error.cooldown_active": "请稍后再获取验证码",
   "error.device_missing": "未找到该设备",
   "error.email_unavailable": "验证码发送失败，请稍后重试",
+  "error.feedback_unavailable": "当前服务器未配置官方反馈群",
   "error.file_missing": "文件不存在",
   "error.forbidden": "无此会话的访问权限",
   "error.friend_missing": "好友不存在",

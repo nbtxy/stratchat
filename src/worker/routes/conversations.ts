@@ -483,7 +483,7 @@ conversationRoutes.post("/feedback/join", async (c) => {
 	const auth = getAuth(c);
 	const feedbackGroupId = c.env.FEEDBACK_GROUP_ID?.trim();
 	if (!feedbackGroupId) {
-		throw new ApiError(404, "invalid_invite");
+		throw new ApiError(404, "feedback_unavailable");
 	}
 	const db = c.get("db");
 	const conv = await db
@@ -492,7 +492,7 @@ conversationRoutes.post("/feedback/join", async (c) => {
 		.where(eq(conversations.conversationId, feedbackGroupId))
 		.get();
 	if (!conv || conv.type !== "group") {
-		throw new ApiError(404, "invalid_invite");
+		throw new ApiError(404, "feedback_unavailable");
 	}
 
 	const existing = await db

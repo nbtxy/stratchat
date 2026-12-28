@@ -63,6 +63,7 @@
   "error.cooldown_active": "Please wait before requesting another code.",
   "error.device_missing": "Device not found",
   "error.email_unavailable": "Could not send the code. Try again later.",
+  "error.feedback_unavailable": "Official feedback group is not configured on this server.",
   "error.file_missing": "File not found",
   "error.forbidden": "You do not have access to this chat.",
   "error.friend_missing": "Friend not found",

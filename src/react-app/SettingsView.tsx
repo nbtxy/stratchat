@@ -96,7 +96,6 @@ export function SettingsView({ model }: { model: WorkspaceModel["settings"] }) {
 		language,
 		setError,
 		loggedOut,
-		feedbackGroupEnabled,
 		joiningFeedbackGroup,
 		joinFeedbackGroup,
 	} = model;
@@ -137,17 +136,15 @@ export function SettingsView({ model }: { model: WorkspaceModel["settings"] }) {
 						<option value="en">English</option>
 					</select>
 				</div>
-				{feedbackGroupEnabled && (
-					<div className="row">
-						<div className="identity">
-							<strong>{t("settings.feedback")}</strong>
-							<small>{t("settings.feedbackSubtitle")}</small>
-						</div>
-						<button disabled={joiningFeedbackGroup} onClick={joinFeedbackGroup}>
-							{joiningFeedbackGroup ? t("settings.feedbackJoining") : t("settings.feedbackAction")}
-						</button>
+				<div className="row">
+					<div className="identity">
+						<strong>{t("settings.feedback")}</strong>
+						<small>{t("settings.feedbackSubtitle")}</small>
 					</div>
-				)}
+					<button disabled={joiningFeedbackGroup} onClick={joinFeedbackGroup}>
+						{joiningFeedbackGroup ? t("settings.feedbackJoining") : t("settings.feedbackAction")}
+					</button>
+				</div>
 			</div>
 			<button className="danger logout" onClick={loggedOut}>
 				{t("auth.signOut")}

@@ -63,6 +63,7 @@
   "error.cooldown_active": "請稍後再取得驗證碼",
   "error.device_missing": "未找到該裝置",
   "error.email_unavailable": "驗證碼傳送失敗，請稍後再試一次",
+  "error.feedback_unavailable": "目前伺服器未設定官方回報群",
   "error.file_missing": "檔案不存在",
   "error.forbidden": "無此對話的存取權限",
   "error.friend_missing": "好友不存在",

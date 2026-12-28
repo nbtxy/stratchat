@@ -18,6 +18,7 @@ export const errors = {
 	chat_changed: "error.chat_changed",
 	group_full: "error.group_full",
 	invalid_invite: "error.invalid_invite",
+	feedback_unavailable: "error.feedback_unavailable",
 	file_missing: "error.file_missing",
 	invalid_attachment: "error.invalid_attachment",
 	upload_missing: "error.upload_missing",
