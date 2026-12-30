@@ -1,7 +1,15 @@
 import { AttachmentButton } from "./AttachmentButton";
 import { t } from "./i18n";
+import {
+	activeMentionQuery,
+	insertMention,
+	mentionCandidates,
+	splitMentionSegments,
+	type ActiveMention,
+	type MentionTarget,
+} from "./mentions";
 import type { WorkspaceModel } from "./useAppViewModel";
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { chatTitle, metaOf, type Conversation, type User, type Message } from "./models";
 import { Avatar, Badge, Icon, Inbox, Menu, chatTime } from "./WorkspaceUI";
@@ -50,6 +58,12 @@ function ChatMessage({
 	const sender = mine ? user : activeConv.members.find((p) => p.principal_id === m.sender_id);
 	const label = sender?.display_name || t("chat.memberFallback");
 	const meta = metaOf(m);
+	const isPrivateMention =
+		meta.private_mention === true ||
+		(activeConv.type === "group" &&
+			Array.isArray(meta.mentions) &&
+			meta.mentions.length > 0 &&
+			!meta.mentions.includes("all"));
 	const groupLabel = !mine && activeConv.type === "group";
 	return (
 		<div className={"message" + (mine ? " mine" : "")}>
@@ -66,7 +80,33 @@ function ChatMessage({
 					<AttachmentButton key={meta.key} fileKey={meta.key} name={String(meta.name || m.content)}
 						meta={meta} loadFile={loadFile} run={run} />
 				) : (
-					<div className="bubble">{m.type === "markdown" ? <Report text={m.content} /> : m.content}</div>
+					<div className="bubble">
+						{m.type === "markdown" ? (
+							<Report text={m.content} />
+						) : activeConv.type === "group" ? (
+							splitMentionSegments(m.content, activeConv.members, t("group.mentionAll")).map(
+								(seg, idx) =>
+									seg.mention ? (
+										<span key={idx} className="mention">
+											{seg.text}
+										</span>
+									) : (
+										<span key={idx}>{seg.text}</span>
+									),
+							)
+						) : (
+							m.content
+						)}
+					</div>
+				)}
+				{isPrivateMention && (
+					<span className="privateMentionTag">
+						<svg width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+							<rect x="5" y="11" width="14" height="10" rx="2" stroke="currentColor" strokeWidth="2" />
+							<path d="M8 11V7a4 4 0 1 1 8 0v4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+						</svg>
+						{t("group.mentionPrivate")}
+					</span>
 				)}
 				{!groupLabel && <time>{m.seq ? chatTime(m.created_at) : t("chat.sending")}</time>}
 			</div>
@@ -115,6 +155,38 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 	const picker = useRef<HTMLInputElement>(null);
 	const composer = useRef<HTMLTextAreaElement>(null);
 	const end = useRef<HTMLDivElement>(null);
+	const [mentionState, setMentionState] = useState<ActiveMention | null>(null);
+	const [mentionIndex, setMentionIndex] = useState(0);
+	const mentionList: MentionTarget[] =
+		activeConv?.type === "group" && mentionState
+			? mentionCandidates(mentionState.query, activeConv.members, user.user_id, t("group.mentionAll"))
+			: [];
+	useEffect(() => {
+		setMentionState(null);
+		setMentionIndex(0);
+	}, [activeConvId]);
+	const syncMention = (text: string, cursor: number | null) => {
+		if (activeConv?.type !== "group" || cursor === null) {
+			setMentionState(null);
+			return;
+		}
+		const found = activeMentionQuery(text, cursor);
+		setMentionState(found);
+		setMentionIndex(0);
+	};
+	const pickMention = (target: MentionTarget) => {
+		if (!mentionState) return;
+		const { nextText, nextCursor } = insertMention(draft, mentionState, target);
+		setDraft(nextText);
+		setMentionState(null);
+		setMentionIndex(0);
+		requestAnimationFrame(() => {
+			const el = composer.current;
+			if (!el) return;
+			el.focus();
+			el.setSelectionRange(nextCursor, nextCursor);
+		});
+	};
 	useLayoutEffect(() => {
 		const field = composer.current;
 		if (!field) return;
@@ -307,6 +379,35 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 							<div ref={end} />
 						</div>
 						<div className="composer">
+							{mentionState && mentionList.length > 0 && (
+								<div className="mentionMenu" role="listbox" aria-label={t("group.mentionAria")}>
+									{mentionList.map((target, idx) => (
+										<button
+											key={target.id}
+											type="button"
+											role="option"
+											aria-selected={idx === mentionIndex}
+											className={"mentionOption" + (idx === mentionIndex ? " active" : "")}
+											onMouseDown={(e) => {
+												e.preventDefault();
+												pickMention(target);
+											}}
+										>
+											{target.isAll ? (
+												<span className="mentionAllBadge">@</span>
+											) : (
+												<Avatar
+													src={target.avatarUrl}
+													name={target.displayName}
+													kind={target.principalType}
+													size={26}
+												/>
+											)}
+											<span>{target.displayName}</span>
+										</button>
+									))}
+								</div>
+							)}
 							{reply && (
 								<div className="replyPreview">
 									<span>
@@ -346,10 +447,45 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 								rows={1}
 								ref={composer}
 								value={draft}
-								onChange={(e) => setDraft(e.target.value)}
+								onChange={(e) => {
+									setDraft(e.target.value);
+									syncMention(e.target.value, e.target.selectionStart);
+								}}
+								onClick={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+								onKeyUp={(e) => {
+									if (["ArrowUp", "ArrowDown", "Enter", "Escape", "Tab"].includes(e.key)) return;
+									syncMention(e.currentTarget.value, e.currentTarget.selectionStart);
+								}}
 								onKeyDown={(e) => {
+									if (mentionState && mentionList.length > 0) {
+										if (e.key === "ArrowDown") {
+											e.preventDefault();
+											setMentionIndex((i) => (i + 1) % mentionList.length);
+											return;
+										}
+										if (e.key === "ArrowUp") {
+											e.preventDefault();
+											setMentionIndex((i) => (i - 1 + mentionList.length) % mentionList.length);
+											return;
+										}
+										if (
+											(e.key === "Enter" || e.key === "Tab") &&
+											!e.nativeEvent.isComposing &&
+											e.keyCode !== 229
+										) {
+											e.preventDefault();
+											pickMention(mentionList[Math.min(mentionIndex, mentionList.length - 1)]);
+											return;
+										}
+										if (e.key === "Escape") {
+											e.preventDefault();
+											setMentionState(null);
+											return;
+										}
+									}
 									if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
 										e.preventDefault();
+										setMentionState(null);
 										void handleSendMessage();
 									}
 								}}

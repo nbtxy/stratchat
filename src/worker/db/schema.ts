@@ -84,6 +84,11 @@ export const conversationMembers = sqliteTable(
 		joinedAt: integer("joined_at").notNull(),
 		lastReadSeq: integer("last_read_seq").notNull().default(0),
 		hiddenThroughSeq: integer("hidden_through_seq"),
+		privateLatestSeq: integer("private_latest_seq").notNull().default(0),
+		privateLastPreview: text("private_last_preview"),
+		privateLastSenderId: text("private_last_sender_id"),
+		privateUpdatedAt: integer("private_updated_at").notNull().default(0),
+		privateUnreadCount: integer("private_unread_count").notNull().default(0),
 	},
 	(t) => [primaryKey({ columns: [t.conversationId, t.userId] })],
 );

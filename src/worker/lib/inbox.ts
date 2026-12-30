@@ -7,14 +7,24 @@ export async function notifyOnlineMembers(
 	event: string,
 	payload: unknown,
 	excludeUserId?: string,
+	targetUserIds?: string[],
 ): Promise<void> {
-	const { results } = await env.DB.prepare(
-		`SELECT m.user_id FROM conversation_members m
-		 JOIN inbox_presence p ON p.user_id = m.user_id
-		 WHERE m.conversation_id = ?`,
-	)
-		.bind(conversationId)
-		.all<{ user_id: string }>();
+	const { results } = targetUserIds?.length
+		? await env.DB.prepare(
+				`SELECT m.user_id FROM conversation_members m
+				 JOIN inbox_presence p ON p.user_id = m.user_id
+				 WHERE m.conversation_id = ?
+				   AND m.user_id IN (SELECT value FROM json_each(?))`,
+			)
+				.bind(conversationId, JSON.stringify(targetUserIds))
+				.all<{ user_id: string }>()
+		: await env.DB.prepare(
+				`SELECT m.user_id FROM conversation_members m
+				 JOIN inbox_presence p ON p.user_id = m.user_id
+				 WHERE m.conversation_id = ?`,
+			)
+				.bind(conversationId)
+				.all<{ user_id: string }>();
 	await Promise.allSettled(
 		results.map(async ({ user_id }) => {
 			if (user_id === excludeUserId) return;

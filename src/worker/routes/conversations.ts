@@ -78,6 +78,11 @@ conversationRoutes.get("/", async (c) => {
 				conv: conversations,
 				lastRead: conversationMembers.lastReadSeq,
 				hidden: conversationMembers.hiddenThroughSeq,
+				privateLatestSeq: conversationMembers.privateLatestSeq,
+				privateLastPreview: conversationMembers.privateLastPreview,
+				privateLastSenderId: conversationMembers.privateLastSenderId,
+				privateUpdatedAt: conversationMembers.privateUpdatedAt,
+				privateUnreadCount: conversationMembers.privateUnreadCount,
 			})
 			.from(conversations)
 			.innerJoin(conversationMembers, eq(conversations.conversationId, conversationMembers.conversationId))
@@ -104,31 +109,51 @@ conversationRoutes.get("/", async (c) => {
 		byChat.set(member.conversationId, list);
 	}
 
-	return c.json({
-		conversations: convRows.map(({ conv, lastRead, hidden }) => ({
-			conversation_id: conv.conversationId,
-			type: conv.type,
-			title: conv.title,
-			latest_seq: conv.latestSeq,
-			is_hidden: (hidden ?? -1) >= conv.latestSeq,
-			hidden_through_seq: hidden,
-			last_preview: conv.lastPreview,
-			last_sender_id: conv.lastSenderId,
-			unread_count:
-				conv.lastSenderId === auth.userId
-					? 0
-					: Math.max(0, conv.latestSeq - Math.max(lastRead, hidden ?? -1)),
-			avatar_url: conv.avatarUrl,
-			created_by: conv.createdBy,
-			created_at: conv.createdAt,
-			updated_at: conv.updatedAt,
-			last_read_seq: lastRead,
-			members: (byChat.get(conv.conversationId) ?? []).map(({ conversationId, ...member }) => ({
-				...member,
-				principal_type: "user",
-			})),
-		})),
-	});
+	const items = convRows.map(
+		({
+			conv,
+			lastRead,
+			hidden,
+			privateLatestSeq,
+			privateLastPreview,
+			privateLastSenderId,
+			privateUpdatedAt,
+			privateUnreadCount,
+		}) => {
+			const usePrivate = privateLatestSeq > conv.latestSeq;
+			const latestSeq = usePrivate ? privateLatestSeq : conv.latestSeq;
+			const lastPreview = usePrivate ? privateLastPreview : conv.lastPreview;
+			const lastSenderId = usePrivate ? privateLastSenderId : conv.lastSenderId;
+			const updatedAt = Math.max(conv.updatedAt, privateUpdatedAt);
+			const readFloor = Math.max(lastRead, hidden ?? -1);
+			const publicUnread =
+				conv.lastSenderId === auth.userId ? 0 : Math.max(0, conv.latestSeq - readFloor);
+			const privUnread = privateLatestSeq > readFloor ? privateUnreadCount : 0;
+			return {
+				conversation_id: conv.conversationId,
+				type: conv.type,
+				title: conv.title,
+				latest_seq: latestSeq,
+				is_hidden: (hidden ?? -1) >= latestSeq,
+				hidden_through_seq: hidden,
+				last_preview: lastPreview,
+				last_sender_id: lastSenderId,
+				unread_count: publicUnread + privUnread,
+				avatar_url: conv.avatarUrl,
+				created_by: conv.createdBy,
+				created_at: conv.createdAt,
+				updated_at: updatedAt,
+				last_read_seq: lastRead,
+				members: (byChat.get(conv.conversationId) ?? []).map(({ conversationId, ...member }) => ({
+					...member,
+					principal_type: "user",
+				})),
+			};
+		},
+	);
+	items.sort((a, b) => b.updated_at - a.updated_at);
+
+	return c.json({ conversations: items });
 });
 
 const visibilitySchema = z.discriminatedUnion("hidden", [
@@ -635,7 +660,13 @@ conversationRoutes.get("/:conversationId/messages", async (c) => {
 	const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50));
 
 	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
-	const res = await stub.listMessages(conversationId, sinceSeq, limit, before === undefined ? undefined : beforeSeq);
+	const res = await stub.listMessages(
+		conversationId,
+		sinceSeq,
+		limit,
+		before === undefined ? undefined : beforeSeq,
+		auth.userId,
+	);
 	return c.json({ conversation_id: conversationId, ...res });
 });
 

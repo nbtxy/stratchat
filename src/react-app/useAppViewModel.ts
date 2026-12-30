@@ -2,6 +2,7 @@ import { makePreview, thumbnailFor } from "./mediaPreview";
 import { isMedia, mediaCache } from "./mediaCache";
 import { useInbox } from "./useInbox";
 import { applyMessage, applyRead, mergeMessages, HistoryCache, historyQuery } from "./chatSync";
+import { resolveMentionIds } from "./mentions";
 import { useOtpCooldown } from "./useOtpCooldown";
 import { useFriendsViewModel } from "./useFriendsViewModel";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -385,16 +386,19 @@ export function useAppViewModel() {
 		setDraft("");
 		try {
 			setReply(null);
+			const meta: Record<string, unknown> = {};
+			if (reply) {
+				meta.reply_to = reply.message_id;
+				meta.quote = Array.from(reply.content).slice(0, 100).join("");
+			}
+			const conv = conversationsRef.current.find((c) => c.conversation_id === activeConvId);
+			if (conv?.type === "group" && user) {
+				const mentions = resolveMentionIds(content, conv.members, user.user_id);
+				if (mentions.length) meta.mentions = mentions;
+			}
 			await sendMessage(
 				content,
-				reply
-					? {
-							metadata_json: JSON.stringify({
-								reply_to: reply.message_id,
-								quote: Array.from(reply.content).slice(0, 100).join(""),
-							}),
-						}
-					: {},
+				Object.keys(meta).length ? { metadata_json: JSON.stringify(meta) } : {},
 			);
 		} catch (err) {
 			setDrafts((prev) => ({

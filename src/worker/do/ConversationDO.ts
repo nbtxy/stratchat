@@ -59,6 +59,7 @@ export class ConversationDO extends Server<Env> {
 				type TEXT NOT NULL,
 				content TEXT NOT NULL,
 				metadata_json TEXT,
+				visible_to_json TEXT,
 				created_at INTEGER NOT NULL
 			);
 			CREATE TABLE IF NOT EXISTS read_cursors (
@@ -71,6 +72,12 @@ export class ConversationDO extends Server<Env> {
 				value TEXT NOT NULL
 			);
 		`);
+		const cols = this.ctx.storage.sql
+			.exec<{ name: string }>(`PRAGMA table_info(messages)`)
+			.toArray();
+		if (!cols.some((c) => c.name === "visible_to_json")) {
+			this.ctx.storage.sql.exec(`ALTER TABLE messages ADD COLUMN visible_to_json TEXT`);
+		}
 		this.schemaReady = true;
 	}
 
@@ -93,9 +100,20 @@ export class ConversationDO extends Server<Env> {
 		return row?.value ?? this.name;
 	}
 
-	private getLatestSeq(): number {
+	private getLatestSeq(viewerUserId?: string): number {
+		if (!viewerUserId) {
+			const row = this.ctx.storage.sql
+				.exec(`SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM messages`)
+				.toArray()[0] as { latest_seq: number } | undefined;
+			return Number(row?.latest_seq ?? 0);
+		}
 		const row = this.ctx.storage.sql
-			.exec(`SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM messages`)
+			.exec(
+				`SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM messages
+				 WHERE visible_to_json IS NULL
+				    OR EXISTS (SELECT 1 FROM json_each(visible_to_json) WHERE value = ?)`,
+				viewerUserId,
+			)
 			.toArray()[0] as { latest_seq: number } | undefined;
 		return Number(row?.latest_seq ?? 0);
 	}
@@ -140,7 +158,7 @@ export class ConversationDO extends Server<Env> {
 		connection.setState({ userId, sessionId, deviceId, conversationId });
 
 		const sinceParam = new URL(ctx.request.url).searchParams.get("since_seq");
-		const latestSeq = this.getLatestSeq();
+		const latestSeq = this.getLatestSeq(userId);
 		connection.send(
 			this.envelope("conversation.connected", {
 				conversation_id: conversationId,
@@ -150,7 +168,7 @@ export class ConversationDO extends Server<Env> {
 
 		if (sinceParam !== null) {
 			const sinceSeq = Math.max(0, Number.parseInt(sinceParam, 10) || 0);
-			const messages = this.queryMessages(conversationId, sinceSeq, 100);
+			const messages = this.queryMessages(conversationId, sinceSeq, 100, false, userId);
 			connection.send(
 				this.envelope("sync.batch", {
 					conversation_id: conversationId,
@@ -179,19 +197,40 @@ export class ConversationDO extends Server<Env> {
 		}
 	}
 
-	private queryMessages(conversationId: string, cursor: number, limit: number, older = false): ConversationMessage[] {
+	private queryMessages(
+		conversationId: string,
+		cursor: number,
+		limit: number,
+		older = false,
+		viewerUserId?: string,
+	): ConversationMessage[] {
 		const safeLimit = Math.min(Math.max(1, limit), MAX_SYNC_BATCH);
-		const rows = this.ctx.storage.sql
-			.exec<MessageRow>(
-				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
-				 FROM messages
-				 WHERE seq ${older ? "<" : ">"} ?
-				 ORDER BY seq ${older ? "DESC" : "ASC"}
-				 LIMIT ?`,
-				cursor,
-				safeLimit,
-			)
-			.toArray();
+		const rows = viewerUserId
+			? this.ctx.storage.sql
+					.exec<MessageRow>(
+						`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+						 FROM messages
+						 WHERE seq ${older ? "<" : ">"} ?
+						   AND (visible_to_json IS NULL
+						        OR EXISTS (SELECT 1 FROM json_each(visible_to_json) WHERE value = ?))
+						 ORDER BY seq ${older ? "DESC" : "ASC"}
+						 LIMIT ?`,
+						cursor,
+						viewerUserId,
+						safeLimit,
+					)
+					.toArray()
+			: this.ctx.storage.sql
+					.exec<MessageRow>(
+						`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+						 FROM messages
+						 WHERE seq ${older ? "<" : ">"} ?
+						 ORDER BY seq ${older ? "DESC" : "ASC"}
+						 LIMIT ?`,
+						cursor,
+						safeLimit,
+					)
+					.toArray();
 		if (older) rows.reverse();
 		return rows.map((r) => this.toMessage(r, conversationId));
 	}
@@ -201,13 +240,143 @@ export class ConversationDO extends Server<Env> {
 		sinceSeq = 0,
 		limit = 50,
 		beforeSeq?: number,
+		viewerUserId?: string,
 	): Promise<{ latest_seq: number; messages: ConversationMessage[] }> {
 		this.ensureSchema();
 		const cid = this.getConversationId(conversationId);
 		return {
-			latest_seq: this.getLatestSeq(),
-			messages: this.queryMessages(cid, beforeSeq ?? sinceSeq, limit, beforeSeq !== undefined),
+			latest_seq: this.getLatestSeq(viewerUserId),
+			messages: this.queryMessages(
+				cid,
+				beforeSeq ?? sinceSeq,
+				limit,
+				beforeSeq !== undefined,
+				viewerUserId,
+			),
 		};
+	}
+
+	private broadcastToUsers(payload: string, visibleTo: Set<string>): void {
+		for (const conn of this.getConnections<ConnState>()) {
+			if (conn.state?.userId && visibleTo.has(conn.state.userId)) {
+				conn.send(payload);
+			}
+		}
+	}
+
+	private async resolveGroupVisibility(
+		conversationId: string,
+		senderId: string,
+		content: string,
+		metadataJson?: string,
+	): Promise<{ visibleTo: string[] | null; metadataJson: string | undefined }> {
+		const { results: members } = await this.env.DB.prepare(
+			`SELECT u.user_id, u.display_name, c.type FROM conversation_members m
+			 JOIN users u ON m.user_id = u.user_id
+			 JOIN conversations c ON c.conversation_id = m.conversation_id
+			 WHERE m.conversation_id = ?`,
+		)
+			.bind(conversationId)
+			.all<{ user_id: string; display_name: string | null; type: string }>();
+
+		if (!members.length || members[0].type !== "group") {
+			return { visibleTo: null, metadataJson };
+		}
+
+		let metaObj: Record<string, unknown> = {};
+		if (metadataJson) {
+			try {
+				const parsed = JSON.parse(metadataJson);
+				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+					metaObj = parsed as Record<string, unknown>;
+				}
+			} catch {
+				// Keep raw metadataJson if malformed.
+			}
+		}
+
+		// Inherit private visibility when replying to a private @mention message.
+		let inheritedVisible: string[] | null = null;
+		if (typeof metaObj.reply_to === "string" && metaObj.reply_to) {
+			const parent = this.ctx.storage.sql
+				.exec<{ visible_to_json: string | null }>(
+					`SELECT visible_to_json FROM messages WHERE message_id = ?`,
+					metaObj.reply_to,
+				)
+				.toArray()[0];
+			if (parent?.visible_to_json) {
+				try {
+					const parsed = JSON.parse(parent.visible_to_json);
+					if (Array.isArray(parsed)) {
+						inheritedVisible = parsed.filter((v): v is string => typeof v === "string");
+					}
+				} catch {
+					// Ignore malformed parent visibility.
+				}
+			}
+		}
+
+		const memberIds = new Set(members.map((m) => m.user_id));
+		const mentionedIds = new Set<string>();
+		let mentionAll = false;
+
+		if (Array.isArray(metaObj.mentions)) {
+			for (const item of metaObj.mentions) {
+				if (item === "all") mentionAll = true;
+				else if (typeof item === "string" && item !== senderId && memberIds.has(item)) {
+					mentionedIds.add(item);
+				}
+			}
+		}
+
+		const chunks = content.toLowerCase().split(/(?:^|\s)@/u).slice(1);
+		if (
+			!mentionAll &&
+			chunks.some((m) =>
+				["所有人", "all"].some(
+					(token) => m.startsWith(token) && !/^[\p{L}\p{N}_]/u.test(m.slice(token.length)),
+				),
+			)
+		) {
+			mentionAll = true;
+		}
+		if (!mentionAll) {
+			for (const member of members) {
+				if (member.user_id === senderId) continue;
+				const name = member.display_name?.trim().toLowerCase();
+				if (
+					name &&
+					chunks.some(
+						(m) => m.startsWith(name) && !/^[\p{L}\p{N}_]/u.test(m.slice(name.length)),
+					)
+				) {
+					mentionedIds.add(member.user_id);
+				}
+			}
+		}
+
+		if (mentionAll) {
+			return { visibleTo: null, metadataJson };
+		}
+
+		if (mentionedIds.size === 0 && !inheritedVisible) {
+			return { visibleTo: null, metadataJson };
+		}
+
+		const visibleSet = new Set<string>([senderId]);
+		for (const id of mentionedIds) visibleSet.add(id);
+		if (inheritedVisible) {
+			for (const id of inheritedVisible) {
+				if (memberIds.has(id)) visibleSet.add(id);
+			}
+		}
+
+		const visibleTo = Array.from(visibleSet);
+		metaObj.private_mention = true;
+		if (mentionedIds.size > 0) {
+			metaObj.mentions = Array.from(mentionedIds);
+		}
+		return { visibleTo, metadataJson: JSON.stringify(metaObj) };
 	}
 
 	async appendMessage(input: AppendMessageInput): Promise<ConversationMessage & { duplicate?: boolean }> {
@@ -241,32 +410,70 @@ export class ConversationDO extends Server<Env> {
 		const now = Date.now();
 		const messageId = prefixedId("msg");
 		const msgType: MessageType = input.type ?? "text";
+		const { visibleTo, metadataJson } = await this.resolveGroupVisibility(
+			conversationId,
+			input.senderId,
+			content,
+			input.metadataJson,
+		);
+		const visibleToJson = visibleTo ? JSON.stringify(visibleTo) : null;
 
 		const inserted = this.ctx.storage.sql
 			.exec<MessageRow>(
-				`INSERT INTO messages (message_id, client_msg_id, sender_id, type, content, metadata_json, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?)
+				`INSERT INTO messages (message_id, client_msg_id, sender_id, type, content, metadata_json, visible_to_json, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 				 RETURNING seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at`,
 				messageId,
 				input.clientMsgId,
 				input.senderId,
 				msgType,
 				content,
-				input.metadataJson ?? null,
+				metadataJson ?? null,
+				visibleToJson,
 				now,
 			)
 			.toArray()[0];
 
 		const message = this.toMessage(inserted, conversationId);
-		await this.env.DB.prepare(
-			`UPDATE conversations SET latest_seq=?, last_preview=?, last_sender_id=?, updated_at=?
-			 WHERE conversation_id=? AND latest_seq < ?`,
-		)
-			.bind(message.seq, message.content.slice(0, 160), message.sender_id, now, conversationId, message.seq)
-			.run();
-		this.broadcast(this.envelope("message.created", message));
-
-		this.ctx.waitUntil(notifyOnlineMembers(this.env, conversationId, "message.created", message));
+		if (visibleTo) {
+			await this.env.DB.prepare(
+				`UPDATE conversation_members
+				 SET private_latest_seq = CASE WHEN private_latest_seq < ? THEN ? ELSE private_latest_seq END,
+				     private_last_preview = CASE WHEN private_latest_seq < ? THEN ? ELSE private_last_preview END,
+				     private_last_sender_id = CASE WHEN private_latest_seq < ? THEN ? ELSE private_last_sender_id END,
+				     private_updated_at = CASE WHEN private_updated_at < ? THEN ? ELSE private_updated_at END,
+				     private_unread_count = CASE WHEN user_id = ? THEN 0 ELSE private_unread_count + 1 END
+				 WHERE conversation_id = ?
+				   AND user_id IN (SELECT value FROM json_each(?))`,
+			)
+				.bind(
+					message.seq,
+					message.seq,
+					message.seq,
+					message.content.slice(0, 160),
+					message.seq,
+					message.sender_id,
+					now,
+					now,
+					message.sender_id,
+					conversationId,
+					visibleToJson,
+				)
+				.run();
+			this.broadcastToUsers(this.envelope("message.created", message), new Set(visibleTo));
+			this.ctx.waitUntil(
+				notifyOnlineMembers(this.env, conversationId, "message.created", message, undefined, visibleTo),
+			);
+		} else {
+			await this.env.DB.prepare(
+				`UPDATE conversations SET latest_seq=?, last_preview=?, last_sender_id=?, updated_at=?
+				 WHERE conversation_id=? AND latest_seq < ?`,
+			)
+				.bind(message.seq, message.content.slice(0, 160), message.sender_id, now, conversationId, message.seq)
+				.run();
+			this.broadcast(this.envelope("message.created", message));
+			this.ctx.waitUntil(notifyOnlineMembers(this.env, conversationId, "message.created", message));
+		}
 		if (this.env.APNS_KEY_ID) this.ctx.waitUntil(this.notifyAppleDevices(message));
 
 		return message;
@@ -279,7 +486,7 @@ export class ConversationDO extends Server<Env> {
 	): Promise<{ last_read_seq: number }> {
 		this.ensureSchema();
 		const cid = this.getConversationId(conversationId);
-		const latest = this.getLatestSeq();
+		const latest = this.getLatestSeq(userId);
 		const old =
 			this.ctx.storage.sql
 				.exec<{ last_read_seq: number }>("SELECT last_read_seq FROM read_cursors WHERE user_id=?", userId)
@@ -308,10 +515,12 @@ export class ConversationDO extends Server<Env> {
 		);
 
 		await this.env.DB.prepare(
-			`UPDATE conversation_members SET last_read_seq = MAX(last_read_seq, ?)
+			`UPDATE conversation_members
+			 SET last_read_seq = MAX(last_read_seq, ?),
+			     private_unread_count = CASE WHEN ? >= private_latest_seq THEN 0 ELSE private_unread_count END
 			 WHERE conversation_id = ? AND user_id = ?`,
 		)
-			.bind(clamped, cid, userId)
+			.bind(clamped, clamped, cid, userId)
 			.run();
 		const inbox = this.env.USER_INBOX.get(this.env.USER_INBOX.idFromName(userId));
 		this.ctx.waitUntil(
@@ -333,14 +542,46 @@ export class ConversationDO extends Server<Env> {
 		)
 			.bind(message.conversation_id, message.sender_id)
 			.all<{ user_id: string; display_name: string | null; type: string; title: string }>();
+
+		const mentionedIds = new Set<string>();
+		let mentionAll = false;
+		if (message.metadata_json) {
+			try {
+				const parsed = JSON.parse(message.metadata_json) as { mentions?: unknown };
+				if (Array.isArray(parsed.mentions)) {
+					for (const item of parsed.mentions) {
+						if (item === "all") mentionAll = true;
+						else if (typeof item === "string" && item) mentionedIds.add(item);
+					}
+				}
+			} catch {
+				// Ignore malformed metadata JSON.
+			}
+		}
+
 		const mentions = message.content.toLowerCase().split(/(?:^|\s)@/u).slice(1);
+		if (
+			!mentionAll &&
+			mentions.some((m) =>
+				["所有人", "all"].some(
+					(token) => m.startsWith(token) && !/^[\p{L}\p{N}_]/u.test(m.slice(token.length)),
+				),
+			)
+		) {
+			mentionAll = true;
+		}
+
 		for (const peer of rows.results) {
 			const name = peer.display_name?.toLowerCase();
+			const textMentioned = Boolean(
+				name &&
+					mentions.some(
+						(m) => m.startsWith(name) && !/^[\p{L}\p{N}_]/u.test(m.slice(name.length)),
+					),
+			);
 			if (
 				peer.type === "dm_human" ||
-				(peer.type === "group" && name && mentions.some((m) => {
-					return m.startsWith(name) && !/^[\p{L}\p{N}_]/u.test(m.slice(name.length));
-				}))
+				(peer.type === "group" && (mentionAll || mentionedIds.has(peer.user_id) || textMentioned))
 			) {
 				this.ctx.waitUntil(
 					sendApnsPushToUser(this.env, peer.user_id, {
