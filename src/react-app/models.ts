@@ -1,4 +1,7 @@
+import type { DrawCardView } from "../shared/protocol";
 import { t } from "./i18n";
+
+export type { DrawCardView };
 
 export interface User {
 	user_id: string;
@@ -54,6 +57,28 @@ export function metaOf(message: Message): Record<string, unknown> {
 	} catch {
 		return {};
 	}
+}
+
+export function drawOf(message: Message): DrawCardView | null {
+	if (message.type !== "draw") return null;
+	const raw = metaOf(message).draw;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const d = raw as Partial<DrawCardView>;
+	if (typeof d.draw_id !== "string" || typeof d.title !== "string") return null;
+	return {
+		draw_id: d.draw_id,
+		creator_id: typeof d.creator_id === "string" ? d.creator_id : message.sender_id,
+		title: d.title,
+		is_public: Boolean(d.is_public),
+		total_slots: Number(d.total_slots ?? 0),
+		drawn_count: Number(d.drawn_count ?? 0),
+		status: d.status === "closed" ? "closed" : "open",
+		my_result:
+			d.my_result && typeof d.my_result.label === "string"
+				? { label: d.my_result.label, drawn_at: Number(d.my_result.drawn_at ?? 0) }
+				: null,
+		results: Array.isArray(d.results) ? d.results : null,
+	};
 }
 export const chatTitle = (c: Conversation, id: string) => {
 	const peer = c.members.find((m) => m.principal_id !== id);

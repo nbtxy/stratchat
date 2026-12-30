@@ -24,6 +24,8 @@ export const errors = {
 	upload_missing: "error.upload_missing",
 	invalid_avatar: "error.invalid_avatar",
 	invalid_size: "error.invalid_size",
+	draw_not_found: "error.draw_not_found",
+	draw_closed: "error.draw_closed",
 	internal_error: "error.internal_error",
 	network_error: "error.network_error",
 	operation_failed: "error.operation_failed",

@@ -23,6 +23,7 @@ const paths = {
 	file: "m9 13 6-6a2.2 2.2 0 0 1 3.1 3.1L10 18.2A4 4 0 0 1 4.3 12.5L13 3.8a5.6 5.6 0 0 1 8 8L12 21",
 	reply: "M10 5 3 11l7 6v-4c5 0 8 1 11 6-1-8-4-10-11-10Z",
 	link: "M10 14l4-4m-6 1-2 2a4 4 0 1 0 5 6l3-3m2-3 2-2a4 4 0 1 0-5-6l-3 3",
+	draw: "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm5 3h.01M15 9h.01M12 12h.01M9 15h.01M15 15h.01",
 };
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 19 }: { name: IconName; size?: number }) {

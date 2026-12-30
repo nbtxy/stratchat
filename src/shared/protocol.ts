@@ -1,5 +1,23 @@
 export type ConversationType = "dm_human" | "group";
-export type MessageType = "text" | "markdown" | "media" | "system";
+export type MessageType = "text" | "markdown" | "media" | "system" | "draw";
+
+export interface DrawResultEntry {
+	user_id: string;
+	label: string;
+	drawn_at: number;
+}
+
+export interface DrawCardView {
+	draw_id: string;
+	creator_id: string;
+	title: string;
+	is_public: boolean;
+	total_slots: number;
+	drawn_count: number;
+	status: "open" | "closed";
+	my_result: { label: string; drawn_at: number } | null;
+	results: DrawResultEntry[] | null;
+}
 
 export interface UserSummary {
 	user_id: string;

@@ -100,6 +100,20 @@ export class HistoryCache {
 			sessionStorage.setItem(key, JSON.stringify(tail));
 		} catch { /* Quota exhausted: keep the in-memory page. */ }
 	}
+
+	update(msg: Message) {
+		if (!msg.conversation_id || msg.seq <= 0) return;
+		const old = this.read(msg.conversation_id);
+		if (!old.length) return;
+		const idx = old.findIndex(m => m.message_id === msg.message_id || m.client_msg_id === msg.client_msg_id);
+		if (idx === -1) return;
+		const next = old.slice();
+		next[idx] = msg;
+		this.remember(msg.conversation_id, next);
+		try {
+			sessionStorage.setItem(this.scope + msg.conversation_id, JSON.stringify(next));
+		} catch { /* Quota exhausted: keep the in-memory page. */ }
+	}
 }
 
 export function historyQuery(cursor: number, latest?: number, before?: number) {

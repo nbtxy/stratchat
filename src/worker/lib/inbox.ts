@@ -34,6 +34,29 @@ export async function notifyOnlineMembers(
 	);
 }
 
+export async function notifyOnlineMembersPerUser(
+	env: Env,
+	conversationId: string,
+	event: string,
+	buildPayload: (userId: string) => unknown,
+	excludeUserId?: string,
+): Promise<void> {
+	const { results } = await env.DB.prepare(
+		`SELECT m.user_id FROM conversation_members m
+		 JOIN inbox_presence p ON p.user_id = m.user_id
+		 WHERE m.conversation_id = ?`,
+	)
+		.bind(conversationId)
+		.all<{ user_id: string }>();
+	await Promise.allSettled(
+		results.map(async ({ user_id }) => {
+			if (user_id === excludeUserId) return;
+			const inbox = env.USER_INBOX.get(env.USER_INBOX.idFromName(user_id));
+			await inbox.pushEvent(event, buildPayload(user_id));
+		}),
+	);
+}
+
 export async function notifyProfileUpdated(env: Env, userId: string): Promise<void> {
 	const [chatPeers, friendPeers] = await Promise.all([
 		env.DB.prepare(

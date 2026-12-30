@@ -1133,3 +1133,218 @@ dialog.media-viewer {
 	max-height: 76dvh;
 	object-fit: contain;
 }
+
+.drawCard {
+	width: min(300px, 76vw);
+	background: white;
+	color: var(--ink);
+	border: 1px solid var(--line);
+	border-radius: 16px;
+	padding: 13px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	box-shadow: 0 2px 10px #1e30560a;
+}
+.drawHeader {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+}
+.drawIcon {
+	width: 34px;
+	height: 34px;
+	border-radius: 10px;
+	background: #eef3ff;
+	color: var(--accent, #2461f5);
+	display: grid;
+	place-items: center;
+	flex-shrink: 0;
+}
+.drawTitleWrap {
+	min-width: 0;
+	flex: 1;
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+}
+.drawTitle {
+	font-size: 14.5px;
+	line-height: 1.3;
+	word-break: break-word;
+}
+.drawMeta {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	font-size: 12px;
+	color: var(--muted);
+}
+.drawBadge {
+	padding: 1px 7px;
+	border-radius: 999px;
+	font-size: 11px;
+	font-weight: 500;
+}
+.drawBadge.public {
+	background: #e8f5ee;
+	color: #1c7c4a;
+}
+.drawBadge.private {
+	background: #f2f3f7;
+	color: #5c6475;
+}
+.drawAction {
+	display: flex;
+	flex-direction: column;
+}
+.drawPickBtn {
+	width: 100%;
+	padding: 8px 12px;
+	border-radius: 10px;
+	font-size: 13.5px;
+}
+.drawMyResult {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 9px 11px;
+	border-radius: 11px;
+	background: #eef3ff;
+	color: #1b43a8;
+	font-size: 13px;
+}
+.drawMyResultLabel {
+	color: #4d68b0;
+	flex-shrink: 0;
+}
+.drawClosed {
+	text-align: center;
+	padding: 8px;
+	border-radius: 10px;
+	background: var(--soft);
+	color: var(--muted);
+	font-size: 13px;
+}
+.drawResults {
+	border-top: 1px solid var(--line);
+	padding-top: 8px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.drawResultsHeader {
+	font-size: 11.5px;
+	color: var(--muted);
+	font-weight: 500;
+}
+.drawEmpty,
+.drawPrivateNote {
+	margin: 0;
+	font-size: 12px;
+	color: var(--muted);
+}
+.drawPrivateNote {
+	border-top: 1px solid var(--line);
+	padding-top: 8px;
+}
+.drawResultList {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+	max-height: 180px;
+	overflow-y: auto;
+}
+.drawResultRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: 12.5px;
+}
+.drawResultUser {
+	color: var(--muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.drawResultValue {
+	color: var(--ink);
+	flex-shrink: 0;
+}
+.drawForm {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.drawItemsSection {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.drawItemsHeader {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 8px;
+}
+.drawItemsHeader small {
+	color: var(--muted);
+	font-size: 12px;
+}
+.drawItemsList {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	max-height: 220px;
+	overflow-y: auto;
+}
+.drawItemRow {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.drawItemRow input {
+	flex: 1;
+}
+.drawAddBtn {
+	align-self: flex-start;
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 6px 11px;
+	font-size: 13px;
+}
+.drawCheckboxRow {
+	display: flex !important;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--soft);
+	cursor: pointer;
+	margin-bottom: 0 !important;
+}
+.drawCheckboxRow input[type="checkbox"] {
+	width: auto;
+	margin: 3px 0 0;
+	flex-shrink: 0;
+}
+.drawCheckboxText {
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.drawCheckboxText strong {
+	font-size: 13.5px;
+}
+.drawCheckboxText small {
+	color: var(--muted);
+	font-size: 12px;
+}

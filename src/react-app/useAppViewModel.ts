@@ -229,6 +229,15 @@ export function useAppViewModel() {
 		setMessages(prev => mergeMessages(prev, [msg]));
 		if (msg.seq === cursor.current) markRead(msg.conversation_id, msg.seq);
 	};
+	const updateMessage = (msg: Message) => {
+		cache?.update(msg);
+		if (msg.conversation_id !== active.current) return;
+		setMessages(prev =>
+			prev.map(m =>
+				m.message_id === msg.message_id || m.client_msg_id === msg.client_msg_id ? msg : m,
+			),
+		);
+	};
 	const sync = () => {
 		void refreshFriends().catch(report);
 		void refreshChats().then(rows => {
@@ -242,6 +251,7 @@ export function useAppViewModel() {
 		sync,
 		event(event, payload) {
 			if (event === "message.created") return receive(payload as Message);
+			if (event === "message.updated") return updateMessage(payload as Message);
 			if (event === "conversation.read") {
 				const { conversation_id, last_read_seq } = payload as { conversation_id: string; last_read_seq: number };
 				setConversations(prev => applyRead(prev, conversation_id, last_read_seq));
@@ -408,6 +418,29 @@ export function useAppViewModel() {
 			if (active.current === activeConvId) setReply((prev) => prev ?? reply);
 			report(err);
 		}
+	}
+
+	async function createDraw(title: string, items: string[], isPublic: boolean) {
+		if (!activeConvId || !user) return;
+		const id = "web_" + crypto.randomUUID();
+		const res = await apiFetch<{ message: Message }>(`/api/v1/conversations/${activeConvId}/draws`, {
+			body: {
+				client_msg_id: id,
+				title: title.trim(),
+				items: items.map((item) => item.trim()).filter(Boolean),
+				is_public: isPublic,
+			},
+		});
+		receive(res.message);
+	}
+
+	async function pickDraw(drawId: string) {
+		if (!activeConvId || !user) return;
+		const res = await apiFetch<{ message: Message }>(
+			`/api/v1/conversations/${activeConvId}/draws/${encodeURIComponent(drawId)}/pick`,
+			{ method: "POST" },
+		);
+		updateMessage(res.message);
 	}
 
 	const contacts = useFriendsViewModel(friendInvite, run, refreshWorkspace);
@@ -707,6 +740,8 @@ export function useAppViewModel() {
 			uploading,
 			upload,
 			handleSendMessage,
+			createDraw,
+			pickDraw,
 		},
 		contacts: { ...contacts, startChat, friends, incomingFriends, outgoing },
 		settings: {

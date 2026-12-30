@@ -1,4 +1,5 @@
 import { AttachmentButton } from "./AttachmentButton";
+import { DrawCard, DrawComposerSheet } from "./DrawCard";
 import { t } from "./i18n";
 import {
 	activeMentionQuery,
@@ -45,6 +46,7 @@ function ChatMessage({
 	user,
 	run,
 	loadFile,
+	pickDraw,
 	setReply,
 }: {
 	m: Message;
@@ -52,18 +54,13 @@ function ChatMessage({
 	user: User;
 	run: (action: () => Promise<unknown>) => void;
 	loadFile: WorkspaceModel["chats"]["loadFile"];
+	pickDraw: WorkspaceModel["chats"]["pickDraw"];
 	setReply: (m: Message) => void;
 }) {
 	const mine = m.sender_id === user.user_id;
 	const sender = mine ? user : activeConv.members.find((p) => p.principal_id === m.sender_id);
 	const label = sender?.display_name || t("chat.memberFallback");
 	const meta = metaOf(m);
-	const isPrivateMention =
-		meta.private_mention === true ||
-		(activeConv.type === "group" &&
-			Array.isArray(meta.mentions) &&
-			meta.mentions.length > 0 &&
-			!meta.mentions.includes("all"));
 	const groupLabel = !mine && activeConv.type === "group";
 	return (
 		<div className={"message" + (mine ? " mine" : "")}>
@@ -76,7 +73,9 @@ function ChatMessage({
 					</div>
 				)}
 				{typeof meta.quote === "string" && <div className="quote">{meta.quote}</div>}
-				{m.type === "media" && typeof meta.key === "string" ? (
+				{m.type === "draw" ? (
+					<DrawCard message={m} activeConv={activeConv} user={user} run={run} pickDraw={pickDraw} />
+				) : m.type === "media" && typeof meta.key === "string" ? (
 					<AttachmentButton key={meta.key} fileKey={meta.key} name={String(meta.name || m.content)}
 						meta={meta} loadFile={loadFile} run={run} />
 				) : (
@@ -98,15 +97,6 @@ function ChatMessage({
 							m.content
 						)}
 					</div>
-				)}
-				{isPrivateMention && (
-					<span className="privateMentionTag">
-						<svg width="11" height="11" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-							<rect x="5" y="11" width="14" height="10" rx="2" stroke="currentColor" strokeWidth="2" />
-							<path d="M8 11V7a4 4 0 1 1 8 0v4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-						</svg>
-						{t("group.mentionPrivate")}
-					</span>
 				)}
 				{!groupLabel && <time>{m.seq ? chatTime(m.created_at) : t("chat.sending")}</time>}
 			</div>
@@ -151,10 +141,13 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 		uploading,
 		upload,
 		handleSendMessage,
+		createDraw,
+		pickDraw,
 	} = model;
 	const picker = useRef<HTMLInputElement>(null);
 	const composer = useRef<HTMLTextAreaElement>(null);
 	const end = useRef<HTMLDivElement>(null);
+	const [drawComposerOpen, setDrawComposerOpen] = useState(false);
 	const [mentionState, setMentionState] = useState<ActiveMention | null>(null);
 	const [mentionIndex, setMentionIndex] = useState(0);
 	const mentionList: MentionTarget[] =
@@ -164,6 +157,7 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 	useEffect(() => {
 		setMentionState(null);
 		setMentionIndex(0);
+		setDrawComposerOpen(false);
 	}, [activeConvId]);
 	const syncMention = (text: string, cursor: number | null) => {
 		if (activeConv?.type !== "group" || cursor === null) {
@@ -370,6 +364,7 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 										user={user}
 										run={run}
 										loadFile={loadFile}
+										pickDraw={pickDraw}
 										setReply={(message) => {
 											setReply(message);
 											composer.current?.focus();
@@ -433,6 +428,10 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 								<button disabled={uploading} onClick={() => picker.current?.click()}>
 									<Icon name="file" />
 									{uploading ? t("media.uploading") : t("media.sendFile")}
+								</button>
+								<button onClick={() => setDrawComposerOpen(true)}>
+									<Icon name="draw" />
+									{t("draw.menuItem")}
 								</button>
 								{activeConv.type === "group" && (
 									<button onClick={() => route({ type: "group", mode: "invite" })}>
@@ -500,6 +499,14 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 								<Icon name="send" size={20} />
 							</button>
 						</div>
+						{drawComposerOpen && (
+							<DrawComposerSheet
+								close={() => setDrawComposerOpen(false)}
+								onSubmit={async (drawTitle, drawItems, isPublic) => {
+									await createDraw(drawTitle, drawItems, isPublic);
+								}}
+							/>
+						)}
 					</div>
 				) : (
 					<div className="empty placeholder">

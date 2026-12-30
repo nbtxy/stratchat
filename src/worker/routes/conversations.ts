@@ -46,6 +46,13 @@ const sendMessageSchema = z.object({
 	metadata_json: z.string().max(4096).optional(),
 });
 
+const createDrawSchema = z.object({
+	client_msg_id: z.string().trim().min(1).max(128),
+	title: z.string().trim().min(1).max(80),
+	items: z.array(z.string().trim().min(1).max(60)).min(2).max(100),
+	is_public: z.boolean().default(false),
+});
+
 const readSchema = z.object({
 	last_read_seq: z.number().int().min(0),
 });
@@ -78,11 +85,6 @@ conversationRoutes.get("/", async (c) => {
 				conv: conversations,
 				lastRead: conversationMembers.lastReadSeq,
 				hidden: conversationMembers.hiddenThroughSeq,
-				privateLatestSeq: conversationMembers.privateLatestSeq,
-				privateLastPreview: conversationMembers.privateLastPreview,
-				privateLastSenderId: conversationMembers.privateLastSenderId,
-				privateUpdatedAt: conversationMembers.privateUpdatedAt,
-				privateUnreadCount: conversationMembers.privateUnreadCount,
 			})
 			.from(conversations)
 			.innerJoin(conversationMembers, eq(conversations.conversationId, conversationMembers.conversationId))
@@ -109,49 +111,31 @@ conversationRoutes.get("/", async (c) => {
 		byChat.set(member.conversationId, list);
 	}
 
-	const items = convRows.map(
-		({
-			conv,
-			lastRead,
-			hidden,
-			privateLatestSeq,
-			privateLastPreview,
-			privateLastSenderId,
-			privateUpdatedAt,
-			privateUnreadCount,
-		}) => {
-			const usePrivate = privateLatestSeq > conv.latestSeq;
-			const latestSeq = usePrivate ? privateLatestSeq : conv.latestSeq;
-			const lastPreview = usePrivate ? privateLastPreview : conv.lastPreview;
-			const lastSenderId = usePrivate ? privateLastSenderId : conv.lastSenderId;
-			const updatedAt = Math.max(conv.updatedAt, privateUpdatedAt);
-			const readFloor = Math.max(lastRead, hidden ?? -1);
-			const publicUnread =
-				conv.lastSenderId === auth.userId ? 0 : Math.max(0, conv.latestSeq - readFloor);
-			const privUnread = privateLatestSeq > readFloor ? privateUnreadCount : 0;
-			return {
-				conversation_id: conv.conversationId,
-				type: conv.type,
-				title: conv.title,
-				latest_seq: latestSeq,
-				is_hidden: (hidden ?? -1) >= latestSeq,
-				hidden_through_seq: hidden,
-				last_preview: lastPreview,
-				last_sender_id: lastSenderId,
-				unread_count: publicUnread + privUnread,
-				avatar_url: conv.avatarUrl,
-				created_by: conv.createdBy,
-				created_at: conv.createdAt,
-				updated_at: updatedAt,
-				last_read_seq: lastRead,
-				members: (byChat.get(conv.conversationId) ?? []).map(({ conversationId, ...member }) => ({
-					...member,
-					principal_type: "user",
-				})),
-			};
-		},
-	);
-	items.sort((a, b) => b.updated_at - a.updated_at);
+	const items = convRows.map(({ conv, lastRead, hidden }) => {
+		const readFloor = Math.max(lastRead, hidden ?? -1);
+		const unreadCount =
+			conv.lastSenderId === auth.userId ? 0 : Math.max(0, conv.latestSeq - readFloor);
+		return {
+			conversation_id: conv.conversationId,
+			type: conv.type,
+			title: conv.title,
+			latest_seq: conv.latestSeq,
+			is_hidden: (hidden ?? -1) >= conv.latestSeq,
+			hidden_through_seq: hidden,
+			last_preview: conv.lastPreview,
+			last_sender_id: conv.lastSenderId,
+			unread_count: unreadCount,
+			avatar_url: conv.avatarUrl,
+			created_by: conv.createdBy,
+			created_at: conv.createdAt,
+			updated_at: conv.updatedAt,
+			last_read_seq: lastRead,
+			members: (byChat.get(conv.conversationId) ?? []).map(({ conversationId, ...member }) => ({
+				...member,
+				principal_type: "user",
+			})),
+		};
+	});
 
 	return c.json({ conversations: items });
 });
@@ -727,6 +711,63 @@ conversationRoutes.post("/:conversationId/messages", validateBody(sendMessageSch
 	});
 
 	return c.json({ message }, 201);
+});
+
+conversationRoutes.post("/:conversationId/draws", validateBody(createDrawSchema), async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const body = c.req.valid("json");
+	const db = c.get("db");
+	await assertMember(db, conversationId, auth.userId);
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	const message = await stub
+		.createDraw({
+			conversationId,
+			clientMsgId: body.client_msg_id,
+			senderId: auth.userId,
+			title: body.title,
+			items: body.items,
+			isPublic: body.is_public,
+		})
+		.catch((err: unknown) => {
+			if (err instanceof Error && err.message === "friend_required") {
+				throw new ApiError(403, "friend_required");
+			}
+			if (err instanceof Error && err.message === "invalid_draw") {
+				throw new ApiError(400, "invalid_request");
+			}
+			throw err;
+		});
+
+	return c.json({ message }, 201);
+});
+
+conversationRoutes.post("/:conversationId/draws/:drawId/pick", async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const drawId = c.req.param("drawId");
+	const db = c.get("db");
+	await assertMember(db, conversationId, auth.userId);
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	const res = await stub
+		.pickDraw({
+			conversationId,
+			drawId,
+			userId: auth.userId,
+		})
+		.catch((err: unknown) => {
+			if (err instanceof Error && err.message === "draw_not_found") {
+				throw new ApiError(404, "draw_not_found");
+			}
+			if (err instanceof Error && err.message === "draw_closed") {
+				throw new ApiError(409, "draw_closed");
+			}
+			throw err;
+		});
+
+	return c.json(res);
 });
 
 conversationRoutes.post("/:conversationId/read", validateBody(readSchema), async (c) => {

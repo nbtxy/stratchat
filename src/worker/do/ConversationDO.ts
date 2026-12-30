@@ -1,6 +1,8 @@
 import { type Connection, type ConnectionContext, Server, type WSMessage } from "partyserver";
 import type {
 	ConversationMessage,
+	DrawCardView,
+	DrawResultEntry,
 	MessageType,
 	WsEnvelope,
 	WsReadCursorPayload,
@@ -10,7 +12,7 @@ import type {
 import type { Env } from "../env";
 import { sendApnsPushToUser } from "../lib/apns";
 import { prefixedId } from "../lib/crypto";
-import { notifyOnlineMembers } from "../lib/inbox";
+import { notifyOnlineMembers, notifyOnlineMembersPerUser } from "../lib/inbox";
 import { MAX_MESSAGE_LENGTH, MAX_SYNC_BATCH } from "../limits";
 
 interface ConnState {
@@ -39,6 +41,42 @@ export interface AppendMessageInput {
 	type?: MessageType;
 	content: string;
 	metadataJson?: string;
+}
+
+export interface CreateDrawInput {
+	conversationId: string;
+	clientMsgId: string;
+	senderId: string;
+	title: string;
+	items: string[];
+	isPublic: boolean;
+}
+
+export interface PickDrawInput {
+	conversationId: string;
+	drawId: string;
+	userId: string;
+}
+
+interface DrawRow {
+	[key: string]: SqlStorageValue;
+	draw_id: string;
+	message_id: string;
+	creator_id: string;
+	title: string;
+	is_public: number;
+	items_json: string;
+	total_slots: number;
+	created_at: number;
+}
+
+interface DrawResultRow {
+	[key: string]: SqlStorageValue;
+	draw_id: string;
+	user_id: string;
+	slot_index: number;
+	result_label: string;
+	drawn_at: number;
 }
 
 export class ConversationDO extends Server<Env> {
@@ -71,6 +109,25 @@ export class ConversationDO extends Server<Env> {
 				key TEXT PRIMARY KEY,
 				value TEXT NOT NULL
 			);
+			CREATE TABLE IF NOT EXISTS draws (
+				draw_id TEXT PRIMARY KEY,
+				message_id TEXT UNIQUE NOT NULL,
+				creator_id TEXT NOT NULL,
+				title TEXT NOT NULL,
+				is_public INTEGER NOT NULL DEFAULT 0,
+				items_json TEXT NOT NULL,
+				total_slots INTEGER NOT NULL,
+				created_at INTEGER NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS draw_results (
+				draw_id TEXT NOT NULL,
+				user_id TEXT NOT NULL,
+				slot_index INTEGER NOT NULL,
+				result_label TEXT NOT NULL,
+				drawn_at INTEGER NOT NULL,
+				PRIMARY KEY (draw_id, user_id),
+				UNIQUE (draw_id, slot_index)
+			);
 		`);
 		const cols = this.ctx.storage.sql
 			.exec<{ name: string }>(`PRAGMA table_info(messages)`)
@@ -100,25 +157,77 @@ export class ConversationDO extends Server<Env> {
 		return row?.value ?? this.name;
 	}
 
-	private getLatestSeq(viewerUserId?: string): number {
-		if (!viewerUserId) {
-			const row = this.ctx.storage.sql
-				.exec(`SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM messages`)
-				.toArray()[0] as { latest_seq: number } | undefined;
-			return Number(row?.latest_seq ?? 0);
-		}
+	private getLatestSeq(): number {
 		const row = this.ctx.storage.sql
-			.exec(
-				`SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM messages
-				 WHERE visible_to_json IS NULL
-				    OR EXISTS (SELECT 1 FROM json_each(visible_to_json) WHERE value = ?)`,
-				viewerUserId,
-			)
+			.exec(`SELECT COALESCE(MAX(seq), 0) AS latest_seq FROM messages`)
 			.toArray()[0] as { latest_seq: number } | undefined;
 		return Number(row?.latest_seq ?? 0);
 	}
 
-	private toMessage(row: MessageRow, conversationId: string): ConversationMessage {
+	private buildDrawView(draw: DrawRow, viewerUserId?: string): DrawCardView {
+		const rows = this.ctx.storage.sql
+			.exec<DrawResultRow>(
+				`SELECT draw_id, user_id, slot_index, result_label, drawn_at
+				 FROM draw_results
+				 WHERE draw_id = ?
+				 ORDER BY drawn_at ASC, slot_index ASC`,
+				draw.draw_id,
+			)
+			.toArray();
+		const drawnCount = rows.length;
+		const totalSlots = Number(draw.total_slots);
+		const isPublic = Number(draw.is_public) === 1;
+		const creatorId = String(draw.creator_id);
+		const myRow = viewerUserId ? rows.find((r) => String(r.user_id) === viewerUserId) : undefined;
+		const canSeeAll = isPublic || (Boolean(viewerUserId) && viewerUserId === creatorId);
+		const results: DrawResultEntry[] | null = canSeeAll
+			? rows.map((r) => ({
+					user_id: String(r.user_id),
+					label: String(r.result_label),
+					drawn_at: Number(r.drawn_at),
+				}))
+			: null;
+		return {
+			draw_id: String(draw.draw_id),
+			creator_id: creatorId,
+			title: String(draw.title),
+			is_public: isPublic,
+			total_slots: totalSlots,
+			drawn_count: drawnCount,
+			status: drawnCount >= totalSlots ? "closed" : "open",
+			my_result: myRow
+				? { label: String(myRow.result_label), drawn_at: Number(myRow.drawn_at) }
+				: null,
+			results,
+		};
+	}
+
+	private toMessage(row: MessageRow, conversationId: string, viewerUserId?: string): ConversationMessage {
+		let metadataJson = row.metadata_json ?? undefined;
+		if (row.type === "draw") {
+			const draw = this.ctx.storage.sql
+				.exec<DrawRow>(
+					`SELECT draw_id, message_id, creator_id, title, is_public, items_json, total_slots, created_at
+					 FROM draws WHERE message_id = ?`,
+					String(row.message_id),
+				)
+				.toArray()[0];
+			if (draw) {
+				let base: Record<string, unknown> = {};
+				if (metadataJson) {
+					try {
+						const parsed = JSON.parse(metadataJson);
+						if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+							base = parsed as Record<string, unknown>;
+						}
+					} catch {
+						// Ignore malformed metadata JSON.
+					}
+				}
+				base.draw = this.buildDrawView(draw, viewerUserId);
+				metadataJson = JSON.stringify(base);
+			}
+		}
 		return {
 			seq: Number(row.seq),
 			message_id: String(row.message_id),
@@ -128,9 +237,27 @@ export class ConversationDO extends Server<Env> {
 			sender_type: "user",
 			type: row.type as MessageType,
 			content: String(row.content),
-			metadata_json: row.metadata_json ?? undefined,
+			metadata_json: metadataJson,
 			created_at: Number(row.created_at),
 		};
+	}
+
+	private broadcastProjectedMessage(
+		event: "message.created" | "message.updated",
+		row: MessageRow,
+		conversationId: string,
+	): void {
+		for (const conn of this.getConnections<ConnState>()) {
+			const uid = conn.state?.userId;
+			if (!uid) continue;
+			const projected = this.toMessage(row, conversationId, uid);
+			conn.send(this.envelope(event, projected));
+		}
+		this.ctx.waitUntil(
+			notifyOnlineMembersPerUser(this.env, conversationId, event, (uid) =>
+				this.toMessage(row, conversationId, uid),
+			),
+		);
 	}
 
 	private envelope<T>(event: string, payload: T): string {
@@ -158,7 +285,7 @@ export class ConversationDO extends Server<Env> {
 		connection.setState({ userId, sessionId, deviceId, conversationId });
 
 		const sinceParam = new URL(ctx.request.url).searchParams.get("since_seq");
-		const latestSeq = this.getLatestSeq(userId);
+		const latestSeq = this.getLatestSeq();
 		connection.send(
 			this.envelope("conversation.connected", {
 				conversation_id: conversationId,
@@ -205,34 +332,19 @@ export class ConversationDO extends Server<Env> {
 		viewerUserId?: string,
 	): ConversationMessage[] {
 		const safeLimit = Math.min(Math.max(1, limit), MAX_SYNC_BATCH);
-		const rows = viewerUserId
-			? this.ctx.storage.sql
-					.exec<MessageRow>(
-						`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
-						 FROM messages
-						 WHERE seq ${older ? "<" : ">"} ?
-						   AND (visible_to_json IS NULL
-						        OR EXISTS (SELECT 1 FROM json_each(visible_to_json) WHERE value = ?))
-						 ORDER BY seq ${older ? "DESC" : "ASC"}
-						 LIMIT ?`,
-						cursor,
-						viewerUserId,
-						safeLimit,
-					)
-					.toArray()
-			: this.ctx.storage.sql
-					.exec<MessageRow>(
-						`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
-						 FROM messages
-						 WHERE seq ${older ? "<" : ">"} ?
-						 ORDER BY seq ${older ? "DESC" : "ASC"}
-						 LIMIT ?`,
-						cursor,
-						safeLimit,
-					)
-					.toArray();
+		const rows = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+				 FROM messages
+				 WHERE seq ${older ? "<" : ">"} ?
+				 ORDER BY seq ${older ? "DESC" : "ASC"}
+				 LIMIT ?`,
+				cursor,
+				safeLimit,
+			)
+			.toArray();
 		if (older) rows.reverse();
-		return rows.map((r) => this.toMessage(r, conversationId));
+		return rows.map((r) => this.toMessage(r, conversationId, viewerUserId));
 	}
 
 	async listMessages(
@@ -245,7 +357,7 @@ export class ConversationDO extends Server<Env> {
 		this.ensureSchema();
 		const cid = this.getConversationId(conversationId);
 		return {
-			latest_seq: this.getLatestSeq(viewerUserId),
+			latest_seq: this.getLatestSeq(),
 			messages: this.queryMessages(
 				cid,
 				beforeSeq ?? sinceSeq,
@@ -256,127 +368,172 @@ export class ConversationDO extends Server<Env> {
 		};
 	}
 
-	private broadcastToUsers(payload: string, visibleTo: Set<string>): void {
-		for (const conn of this.getConnections<ConnState>()) {
-			if (conn.state?.userId && visibleTo.has(conn.state.userId)) {
-				conn.send(payload);
-			}
+	async createDraw(input: CreateDrawInput): Promise<ConversationMessage & { duplicate?: boolean }> {
+		this.ensureSchema();
+		const conversationId = this.getConversationId(input.conversationId);
+		const title = input.title.trim();
+		const items = input.items.map((item) => item.trim()).filter(Boolean);
+		if (!title || title.length > 80 || items.length < 2 || items.length > 100) {
+			throw new Error("invalid_draw");
 		}
-	}
+		if (items.some((item) => item.length > 60)) {
+			throw new Error("invalid_draw");
+		}
 
-	private async resolveGroupVisibility(
-		conversationId: string,
-		senderId: string,
-		content: string,
-		metadataJson?: string,
-	): Promise<{ visibleTo: string[] | null; metadataJson: string | undefined }> {
-		const { results: members } = await this.env.DB.prepare(
-			`SELECT u.user_id, u.display_name, c.type FROM conversation_members m
-			 JOIN users u ON m.user_id = u.user_id
-			 JOIN conversations c ON c.conversation_id = m.conversation_id
-			 WHERE m.conversation_id = ?`,
+		const denied = await this.env.DB.prepare(
+			`SELECT 1 FROM conversations c LEFT JOIN friendships f ON c.dm_key='dm_human:' || f.pair_key
+				 WHERE c.conversation_id=? AND c.type='dm_human' AND COALESCE(f.status, '')<>'accepted'`,
 		)
 			.bind(conversationId)
-			.all<{ user_id: string; display_name: string | null; type: string }>();
+			.first();
+		if (denied) throw new Error("friend_required");
 
-		if (!members.length || members[0].type !== "group") {
-			return { visibleTo: null, metadataJson };
-		}
-
-		let metaObj: Record<string, unknown> = {};
-		if (metadataJson) {
-			try {
-				const parsed = JSON.parse(metadataJson);
-				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-					metaObj = parsed as Record<string, unknown>;
-				}
-			} catch {
-				// Keep raw metadataJson if malformed.
-			}
-		}
-
-		// Inherit private visibility when replying to a private @mention message.
-		let inheritedVisible: string[] | null = null;
-		if (typeof metaObj.reply_to === "string" && metaObj.reply_to) {
-			const parent = this.ctx.storage.sql
-				.exec<{ visible_to_json: string | null }>(
-					`SELECT visible_to_json FROM messages WHERE message_id = ?`,
-					metaObj.reply_to,
-				)
-				.toArray()[0];
-			if (parent?.visible_to_json) {
-				try {
-					const parsed = JSON.parse(parent.visible_to_json);
-					if (Array.isArray(parsed)) {
-						inheritedVisible = parsed.filter((v): v is string => typeof v === "string");
-					}
-				} catch {
-					// Ignore malformed parent visibility.
-				}
-			}
-		}
-
-		const memberIds = new Set(members.map((m) => m.user_id));
-		const mentionedIds = new Set<string>();
-		let mentionAll = false;
-
-		if (Array.isArray(metaObj.mentions)) {
-			for (const item of metaObj.mentions) {
-				if (item === "all") mentionAll = true;
-				else if (typeof item === "string" && item !== senderId && memberIds.has(item)) {
-					mentionedIds.add(item);
-				}
-			}
-		}
-
-		const chunks = content.toLowerCase().split(/(?:^|\s)@/u).slice(1);
-		if (
-			!mentionAll &&
-			chunks.some((m) =>
-				["所有人", "all"].some(
-					(token) => m.startsWith(token) && !/^[\p{L}\p{N}_]/u.test(m.slice(token.length)),
-				),
+		const existing = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+				 FROM messages WHERE client_msg_id = ?`,
+				input.clientMsgId,
 			)
-		) {
-			mentionAll = true;
+			.toArray()[0];
+		if (existing) {
+			if (existing.sender_id !== input.senderId) throw new Error("Message identifier conflict.");
+			return { ...this.toMessage(existing, conversationId, input.senderId), duplicate: true };
 		}
-		if (!mentionAll) {
-			for (const member of members) {
-				if (member.user_id === senderId) continue;
-				const name = member.display_name?.trim().toLowerCase();
-				if (
-					name &&
-					chunks.some(
-						(m) => m.startsWith(name) && !/^[\p{L}\p{N}_]/u.test(m.slice(name.length)),
-					)
-				) {
-					mentionedIds.add(member.user_id);
-				}
+
+		const now = Date.now();
+		const messageId = prefixedId("msg");
+		const drawId = prefixedId("drw");
+		const content = `🎲 ${title}`;
+		const baseMeta = JSON.stringify({ draw_id: drawId });
+
+		const inserted = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`INSERT INTO messages (message_id, client_msg_id, sender_id, type, content, metadata_json, visible_to_json, created_at)
+				 VALUES (?, ?, ?, 'draw', ?, ?, NULL, ?)
+				 RETURNING seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at`,
+				messageId,
+				input.clientMsgId,
+				input.senderId,
+				content,
+				baseMeta,
+				now,
+			)
+			.toArray()[0];
+
+		this.ctx.storage.sql.exec(
+			`INSERT INTO draws (draw_id, message_id, creator_id, title, is_public, items_json, total_slots, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			drawId,
+			messageId,
+			input.senderId,
+			title,
+			input.isPublic ? 1 : 0,
+			JSON.stringify(items),
+			items.length,
+			now,
+		);
+
+		const message = this.toMessage(inserted, conversationId, input.senderId);
+		await this.env.DB.prepare(
+			`UPDATE conversations SET latest_seq=?, last_preview=?, last_sender_id=?, updated_at=?
+			 WHERE conversation_id=? AND latest_seq < ?`,
+		)
+			.bind(message.seq, message.content.slice(0, 160), message.sender_id, now, conversationId, message.seq)
+			.run();
+
+		this.broadcastProjectedMessage("message.created", inserted, conversationId);
+		if (this.env.APNS_KEY_ID) this.ctx.waitUntil(this.notifyAppleDevices(message));
+
+		return message;
+	}
+
+	async pickDraw(
+		input: PickDrawInput,
+	): Promise<{ message: ConversationMessage; already_drawn: boolean }> {
+		this.ensureSchema();
+		const conversationId = this.getConversationId(input.conversationId);
+		const draw = this.ctx.storage.sql
+			.exec<DrawRow>(
+				`SELECT draw_id, message_id, creator_id, title, is_public, items_json, total_slots, created_at
+				 FROM draws WHERE draw_id = ?`,
+				input.drawId,
+			)
+			.toArray()[0];
+		if (!draw) {
+			throw new Error("draw_not_found");
+		}
+		const msgRow = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+				 FROM messages WHERE message_id = ?`,
+				String(draw.message_id),
+			)
+			.toArray()[0];
+		if (!msgRow) {
+			throw new Error("draw_not_found");
+		}
+
+		const existingPick = this.ctx.storage.sql
+			.exec<DrawResultRow>(
+				`SELECT draw_id, user_id, slot_index, result_label, drawn_at
+				 FROM draw_results WHERE draw_id = ? AND user_id = ?`,
+				input.drawId,
+				input.userId,
+			)
+			.toArray()[0];
+		if (existingPick) {
+			return {
+				message: this.toMessage(msgRow, conversationId, input.userId),
+				already_drawn: true,
+			};
+		}
+
+		let items: string[] = [];
+		try {
+			const parsed = JSON.parse(String(draw.items_json));
+			if (Array.isArray(parsed)) {
+				items = parsed.filter((v): v is string => typeof v === "string");
 			}
+		} catch {
+			items = [];
 		}
 
-		if (mentionAll) {
-			return { visibleTo: null, metadataJson };
+		const takenRows = this.ctx.storage.sql
+			.exec<{ slot_index: number }>(
+				`SELECT slot_index FROM draw_results WHERE draw_id = ?`,
+				input.drawId,
+			)
+			.toArray();
+		const taken = new Set(takenRows.map((r) => Number(r.slot_index)));
+		const available: number[] = [];
+		for (let i = 0; i < items.length; i++) {
+			if (!taken.has(i)) available.push(i);
+		}
+		if (available.length === 0) {
+			throw new Error("draw_closed");
 		}
 
-		if (mentionedIds.size === 0 && !inheritedVisible) {
-			return { visibleTo: null, metadataJson };
-		}
+		const rand = new Uint32Array(1);
+		crypto.getRandomValues(rand);
+		const slotIndex = available[rand[0] % available.length];
+		const label = items[slotIndex];
+		const now = Date.now();
 
-		const visibleSet = new Set<string>([senderId]);
-		for (const id of mentionedIds) visibleSet.add(id);
-		if (inheritedVisible) {
-			for (const id of inheritedVisible) {
-				if (memberIds.has(id)) visibleSet.add(id);
-			}
-		}
+		this.ctx.storage.sql.exec(
+			`INSERT INTO draw_results (draw_id, user_id, slot_index, result_label, drawn_at)
+			 VALUES (?, ?, ?, ?, ?)`,
+			input.drawId,
+			input.userId,
+			slotIndex,
+			label,
+			now,
+		);
 
-		const visibleTo = Array.from(visibleSet);
-		metaObj.private_mention = true;
-		if (mentionedIds.size > 0) {
-			metaObj.mentions = Array.from(mentionedIds);
-		}
-		return { visibleTo, metadataJson: JSON.stringify(metaObj) };
+		this.broadcastProjectedMessage("message.updated", msgRow, conversationId);
+		return {
+			message: this.toMessage(msgRow, conversationId, input.userId),
+			already_drawn: false,
+		};
 	}
 
 	async appendMessage(input: AppendMessageInput): Promise<ConversationMessage & { duplicate?: boolean }> {
@@ -410,70 +567,31 @@ export class ConversationDO extends Server<Env> {
 		const now = Date.now();
 		const messageId = prefixedId("msg");
 		const msgType: MessageType = input.type ?? "text";
-		const { visibleTo, metadataJson } = await this.resolveGroupVisibility(
-			conversationId,
-			input.senderId,
-			content,
-			input.metadataJson,
-		);
-		const visibleToJson = visibleTo ? JSON.stringify(visibleTo) : null;
 
 		const inserted = this.ctx.storage.sql
 			.exec<MessageRow>(
 				`INSERT INTO messages (message_id, client_msg_id, sender_id, type, content, metadata_json, visible_to_json, created_at)
-				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				 VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
 				 RETURNING seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at`,
 				messageId,
 				input.clientMsgId,
 				input.senderId,
 				msgType,
 				content,
-				metadataJson ?? null,
-				visibleToJson,
+				input.metadataJson ?? null,
 				now,
 			)
 			.toArray()[0];
 
 		const message = this.toMessage(inserted, conversationId);
-		if (visibleTo) {
-			await this.env.DB.prepare(
-				`UPDATE conversation_members
-				 SET private_latest_seq = CASE WHEN private_latest_seq < ? THEN ? ELSE private_latest_seq END,
-				     private_last_preview = CASE WHEN private_latest_seq < ? THEN ? ELSE private_last_preview END,
-				     private_last_sender_id = CASE WHEN private_latest_seq < ? THEN ? ELSE private_last_sender_id END,
-				     private_updated_at = CASE WHEN private_updated_at < ? THEN ? ELSE private_updated_at END,
-				     private_unread_count = CASE WHEN user_id = ? THEN 0 ELSE private_unread_count + 1 END
-				 WHERE conversation_id = ?
-				   AND user_id IN (SELECT value FROM json_each(?))`,
-			)
-				.bind(
-					message.seq,
-					message.seq,
-					message.seq,
-					message.content.slice(0, 160),
-					message.seq,
-					message.sender_id,
-					now,
-					now,
-					message.sender_id,
-					conversationId,
-					visibleToJson,
-				)
-				.run();
-			this.broadcastToUsers(this.envelope("message.created", message), new Set(visibleTo));
-			this.ctx.waitUntil(
-				notifyOnlineMembers(this.env, conversationId, "message.created", message, undefined, visibleTo),
-			);
-		} else {
-			await this.env.DB.prepare(
-				`UPDATE conversations SET latest_seq=?, last_preview=?, last_sender_id=?, updated_at=?
-				 WHERE conversation_id=? AND latest_seq < ?`,
-			)
-				.bind(message.seq, message.content.slice(0, 160), message.sender_id, now, conversationId, message.seq)
-				.run();
-			this.broadcast(this.envelope("message.created", message));
-			this.ctx.waitUntil(notifyOnlineMembers(this.env, conversationId, "message.created", message));
-		}
+		await this.env.DB.prepare(
+			`UPDATE conversations SET latest_seq=?, last_preview=?, last_sender_id=?, updated_at=?
+			 WHERE conversation_id=? AND latest_seq < ?`,
+		)
+			.bind(message.seq, message.content.slice(0, 160), message.sender_id, now, conversationId, message.seq)
+			.run();
+		this.broadcast(this.envelope("message.created", message));
+		this.ctx.waitUntil(notifyOnlineMembers(this.env, conversationId, "message.created", message));
 		if (this.env.APNS_KEY_ID) this.ctx.waitUntil(this.notifyAppleDevices(message));
 
 		return message;
@@ -486,7 +604,7 @@ export class ConversationDO extends Server<Env> {
 	): Promise<{ last_read_seq: number }> {
 		this.ensureSchema();
 		const cid = this.getConversationId(conversationId);
-		const latest = this.getLatestSeq(userId);
+		const latest = this.getLatestSeq();
 		const old =
 			this.ctx.storage.sql
 				.exec<{ last_read_seq: number }>("SELECT last_read_seq FROM read_cursors WHERE user_id=?", userId)
@@ -516,11 +634,10 @@ export class ConversationDO extends Server<Env> {
 
 		await this.env.DB.prepare(
 			`UPDATE conversation_members
-			 SET last_read_seq = MAX(last_read_seq, ?),
-			     private_unread_count = CASE WHEN ? >= private_latest_seq THEN 0 ELSE private_unread_count END
+			 SET last_read_seq = MAX(last_read_seq, ?)
 			 WHERE conversation_id = ? AND user_id = ?`,
 		)
-			.bind(clamped, clamped, cid, userId)
+			.bind(clamped, cid, userId)
 			.run();
 		const inbox = this.env.USER_INBOX.get(this.env.USER_INBOX.idFromName(userId));
 		this.ctx.waitUntil(
@@ -621,7 +738,7 @@ export class ConversationDO extends Server<Env> {
 				const p = parsed.payload as WsSyncPullPayload;
 				const sinceSeq = Math.max(0, Number(p?.since_seq ?? 0));
 				const limit = Number(p?.limit ?? 50);
-				const messages = this.queryMessages(state.conversationId, sinceSeq, limit);
+				const messages = this.queryMessages(state.conversationId, sinceSeq, limit, false, state.userId);
 				connection.send(
 					this.envelope("sync.batch", {
 						conversation_id: state.conversationId,
