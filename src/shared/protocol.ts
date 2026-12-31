@@ -1,5 +1,44 @@
 export type ConversationType = "dm_human" | "group";
-export type MessageType = "text" | "markdown" | "media" | "system" | "draw";
+export type MessageType = "text" | "markdown" | "media" | "system" | "draw" | "poll" | "secret_room";
+
+export interface SecretRoomCardView {
+	room_id: string;
+	creator_id: string;
+	title: string;
+	expires_at: number;
+	created_at: number;
+	can_enter: boolean;
+	members: string[] | null;
+	message_count: number | null;
+}
+
+export interface SecretRoomMessage {
+	seq: number;
+	room_id: string;
+	conversation_id: string;
+	message_id: string;
+	client_msg_id: string;
+	sender_id: string;
+	content: string;
+	created_at: number;
+}
+
+export interface PollOptionView {
+	index: number;
+	label: string;
+	count: number;
+	voters: string[] | null;
+}
+
+export interface PollCardView {
+	poll_id: string;
+	creator_id: string;
+	title: string;
+	is_anonymous: boolean;
+	total_votes: number;
+	my_option_index: number | null;
+	options: PollOptionView[];
+}
 
 export interface DrawResultEntry {
 	user_id: string;

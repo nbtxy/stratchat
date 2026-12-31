@@ -24,6 +24,8 @@ const paths = {
 	reply: "M10 5 3 11l7 6v-4c5 0 8 1 11 6-1-8-4-10-11-10Z",
 	link: "M10 14l4-4m-6 1-2 2a4 4 0 1 0 5 6l3-3m2-3 2-2a4 4 0 1 0-5-6l-3 3",
 	draw: "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm5 3h.01M15 9h.01M12 12h.01M9 15h.01M15 15h.01",
+	poll: "M4 20h16M7 16v-5M12 16V7M17 16v-3",
+	secret: "M7 11V7a5 5 0 0 1 10 0v4M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z",
 };
 export type IconName = keyof typeof paths;
 export function Icon({ name, size = 19 }: { name: IconName; size?: number }) {

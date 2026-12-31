@@ -1,7 +1,15 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { t } from "./i18n";
+import {
+	activeMentionQuery,
+	insertMention,
+	mentionCandidates,
+	splitMentionSegments,
+	type ActiveMention,
+	type MentionTarget,
+} from "./mentions";
 import { drawOf, type Conversation, type Message, type User } from "./models";
-import { Icon, Sheet } from "./WorkspaceUI";
+import { Avatar, Icon, Sheet } from "./WorkspaceUI";
 
 export function DrawCard({
 	message,
@@ -51,7 +59,20 @@ export function DrawCard({
 					<Icon name="draw" size={18} />
 				</span>
 				<div className="drawTitleWrap">
-					<strong className="drawTitle">{draw.title}</strong>
+					<strong className="drawTitle">
+						{activeConv.type === "group"
+							? splitMentionSegments(draw.title, activeConv.members, t("group.mentionAll")).map(
+									(seg, idx) =>
+										seg.mention ? (
+											<span key={idx} className="mention">
+												{seg.text}
+											</span>
+										) : (
+											<span key={idx}>{seg.text}</span>
+										),
+								)
+							: draw.title}
+					</strong>
 					<div className="drawMeta">
 						<span>{t("draw.progress", `${draw.drawn_count} / ${draw.total_slots}`)}</span>
 						<span className={"drawBadge" + (draw.is_public ? " public" : " private")}>
@@ -102,9 +123,13 @@ export function DrawCard({
 }
 
 export function DrawComposerSheet({
+	activeConv,
+	user,
 	close,
 	onSubmit,
 }: {
+	activeConv: Conversation;
+	user: User;
 	close: () => void;
 	onSubmit: (title: string, items: string[], isPublic: boolean) => Promise<void>;
 }) {
@@ -112,6 +137,38 @@ export function DrawComposerSheet({
 	const [items, setItems] = useState<string[]>(["", ""]);
 	const [isPublic, setIsPublic] = useState(true);
 	const [busy, setBusy] = useState(false);
+	const titleInput = useRef<HTMLInputElement>(null);
+	const [mentionState, setMentionState] = useState<ActiveMention | null>(null);
+	const [mentionIndex, setMentionIndex] = useState(0);
+
+	const mentionList: MentionTarget[] =
+		activeConv.type === "group" && mentionState
+			? mentionCandidates(mentionState.query, activeConv.members, user.user_id, t("group.mentionAll"))
+			: [];
+
+	const syncMention = (text: string, cursor: number | null) => {
+		if (activeConv.type !== "group" || cursor === null) {
+			setMentionState(null);
+			return;
+		}
+		const found = activeMentionQuery(text, cursor);
+		setMentionState(found);
+		setMentionIndex(0);
+	};
+
+	const pickMention = (target: MentionTarget) => {
+		if (!mentionState) return;
+		const { nextText, nextCursor } = insertMention(title, mentionState, target);
+		setTitle(nextText);
+		setMentionState(null);
+		setMentionIndex(0);
+		requestAnimationFrame(() => {
+			const el = titleInput.current;
+			if (!el) return;
+			el.focus();
+			el.setSelectionRange(nextCursor, nextCursor);
+		});
+	};
 
 	const validItems = items.map((s) => s.trim()).filter(Boolean);
 	const canSubmit = !busy && title.trim().length > 0 && validItems.length >= 2;
@@ -164,17 +221,85 @@ export function DrawComposerSheet({
 			}
 		>
 			<form id="draw-composer-form" className="drawForm" onSubmit={handleSubmit}>
-				<label>
-					<span>{t("draw.titleLabel")}</span>
-					<input
-						type="text"
-						maxLength={80}
-						placeholder={t("draw.titlePlaceholder")}
-						value={title}
-						onChange={(e) => setTitle(e.target.value)}
-						autoFocus
-					/>
-				</label>
+				<div className="drawTitleField">
+					<label>
+						<span>{t("draw.titleLabel")}</span>
+						<input
+							ref={titleInput}
+							type="text"
+							maxLength={80}
+							placeholder={t("draw.titlePlaceholder")}
+							value={title}
+							onChange={(e) => {
+								setTitle(e.target.value);
+								syncMention(e.target.value, e.target.selectionStart);
+							}}
+							onClick={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+							onKeyUp={(e) => {
+								if (["ArrowUp", "ArrowDown", "Enter", "Escape", "Tab"].includes(e.key)) return;
+								syncMention(e.currentTarget.value, e.currentTarget.selectionStart);
+							}}
+							onKeyDown={(e) => {
+								if (mentionState && mentionList.length > 0) {
+									if (e.key === "ArrowDown") {
+										e.preventDefault();
+										setMentionIndex((i) => (i + 1) % mentionList.length);
+										return;
+									}
+									if (e.key === "ArrowUp") {
+										e.preventDefault();
+										setMentionIndex((i) => (i - 1 + mentionList.length) % mentionList.length);
+										return;
+									}
+									if (
+										(e.key === "Enter" || e.key === "Tab") &&
+										!e.nativeEvent.isComposing &&
+										e.keyCode !== 229
+									) {
+										e.preventDefault();
+										pickMention(mentionList[Math.min(mentionIndex, mentionList.length - 1)]);
+										return;
+									}
+									if (e.key === "Escape") {
+										e.preventDefault();
+										setMentionState(null);
+										return;
+									}
+								}
+							}}
+							autoFocus
+						/>
+					</label>
+					{mentionState && mentionList.length > 0 && (
+						<div className="drawMentionMenu" role="listbox" aria-label={t("group.mentionAria")}>
+							{mentionList.map((target, idx) => (
+								<button
+									key={target.id}
+									type="button"
+									role="option"
+									aria-selected={idx === mentionIndex}
+									className={"mentionOption" + (idx === mentionIndex ? " active" : "")}
+									onMouseDown={(e) => {
+										e.preventDefault();
+										pickMention(target);
+									}}
+								>
+									{target.isAll ? (
+										<span className="mentionAllBadge">@</span>
+									) : (
+										<Avatar
+											src={target.avatarUrl}
+											name={target.displayName}
+											kind={target.principalType}
+											size={24}
+										/>
+									)}
+									<span>{target.displayName}</span>
+								</button>
+							))}
+						</div>
+					)}
+				</div>
 
 				<div className="drawItemsSection">
 					<div className="drawItemsHeader">

@@ -8,7 +8,14 @@ import { useFriendsViewModel } from "./useFriendsViewModel";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { t, useLanguage, locale, failure } from "./i18n";
 import { apiFetch, RateLimitError, loadSession, saveSession } from "./api";
-import { chatTitle, type User, type Conversation, type FriendItem, type Message } from "./models";
+import {
+	chatTitle,
+	type User,
+	type Conversation,
+	type FriendItem,
+	type Message,
+	type SecretRoomMessage,
+} from "./models";
 import { initialRoute, navigate } from "./router";
 
 const friendInvite =
@@ -49,6 +56,7 @@ export function useAppViewModel() {
 	const [{ tab, activeConvId, group }, route] = useReducer(navigate, friendInvite, initialRoute);
 	const [conversations, setConversations] = useState<Conversation[]>([]);
 	const [messages, setMessages] = useState<Message[]>([]);
+	const [secretRoomMessages, setSecretRoomMessages] = useState<Record<string, SecretRoomMessage[]>>({});
 	const [drafts, setDrafts] = useState<Record<string, string>>({});
 	const draft = activeConvId ? drafts[activeConvId] || "" : "";
 	const setDraft = (value: string) => {
@@ -247,11 +255,22 @@ export function useAppViewModel() {
 			if (chat && !chat.is_hidden) markRead(chat.conversation_id, cursor.current);
 		}).catch(report);
 	};
+	const appendSecretRoomMessage = (msg: SecretRoomMessage) => {
+		setSecretRoomMessages((prev) => {
+			const list = prev[msg.room_id] ?? [];
+			if (list.some((m) => m.message_id === msg.message_id || m.client_msg_id === msg.client_msg_id)) {
+				return prev;
+			}
+			const next = [...list, msg].sort((a, b) => a.seq - b.seq || a.created_at - b.created_at);
+			return { ...prev, [msg.room_id]: next };
+		});
+	};
 	useInbox(user?.display_name ? user.user_id : undefined, {
 		sync,
 		event(event, payload) {
 			if (event === "message.created") return receive(payload as Message);
 			if (event === "message.updated") return updateMessage(payload as Message);
+			if (event === "secret_room.message") return appendSecretRoomMessage(payload as SecretRoomMessage);
 			if (event === "conversation.read") {
 				const { conversation_id, last_read_seq } = payload as { conversation_id: string; last_read_seq: number };
 				setConversations(prev => applyRead(prev, conversation_id, last_read_seq));
@@ -423,12 +442,17 @@ export function useAppViewModel() {
 	async function createDraw(title: string, items: string[], isPublic: boolean) {
 		if (!activeConvId || !user) return;
 		const id = "web_" + crypto.randomUUID();
+		const trimmedTitle = title.trim();
+		const conv = conversationsRef.current.find((c) => c.conversation_id === activeConvId);
+		const mentions =
+			conv?.type === "group" ? resolveMentionIds(trimmedTitle, conv.members, user.user_id) : [];
 		const res = await apiFetch<{ message: Message }>(`/api/v1/conversations/${activeConvId}/draws`, {
 			body: {
 				client_msg_id: id,
-				title: title.trim(),
+				title: trimmedTitle,
 				items: items.map((item) => item.trim()).filter(Boolean),
 				is_public: isPublic,
+				...(mentions.length ? { mentions } : {}),
 			},
 		});
 		receive(res.message);
@@ -441,6 +465,75 @@ export function useAppViewModel() {
 			{ method: "POST" },
 		);
 		updateMessage(res.message);
+	}
+
+	async function createPoll(title: string, options: string[], isAnonymous: boolean) {
+		if (!activeConvId || !user) return;
+		const id = "web_" + crypto.randomUUID();
+		const trimmedTitle = title.trim();
+		const conv = conversationsRef.current.find((c) => c.conversation_id === activeConvId);
+		const mentions =
+			conv?.type === "group" ? resolveMentionIds(trimmedTitle, conv.members, user.user_id) : [];
+		const res = await apiFetch<{ message: Message }>(`/api/v1/conversations/${activeConvId}/polls`, {
+			body: {
+				client_msg_id: id,
+				title: trimmedTitle,
+				options: options.map((opt) => opt.trim()).filter(Boolean),
+				is_anonymous: isAnonymous,
+				...(mentions.length ? { mentions } : {}),
+			},
+		});
+		receive(res.message);
+	}
+
+	async function votePoll(pollId: string, optionIndex: number) {
+		if (!activeConvId || !user) return;
+		const res = await apiFetch<{ message: Message }>(
+			`/api/v1/conversations/${activeConvId}/polls/${encodeURIComponent(pollId)}/vote`,
+			{ method: "POST", body: { option_index: optionIndex } },
+		);
+		updateMessage(res.message);
+	}
+
+	async function createSecretRoom(title: string, memberUserIds: string[], durationMinutes: number) {
+		if (!activeConvId || !user) return;
+		const id = "web_" + crypto.randomUUID();
+		const res = await apiFetch<{ message: Message }>(
+			`/api/v1/conversations/${activeConvId}/secret-rooms`,
+			{
+				body: {
+					client_msg_id: id,
+					title: title.trim(),
+					member_user_ids: memberUserIds,
+					duration_minutes: durationMinutes,
+				},
+			},
+		);
+		receive(res.message);
+	}
+
+	async function loadSecretRoomMessages(roomId: string) {
+		if (!activeConvId || !user) return;
+		const res = await apiFetch<{ messages: SecretRoomMessage[] }>(
+			`/api/v1/conversations/${activeConvId}/secret-rooms/${encodeURIComponent(roomId)}/messages?limit=200`,
+		);
+		setSecretRoomMessages((prev) => ({
+			...prev,
+			[roomId]: res.messages,
+		}));
+	}
+
+	async function sendSecretRoomMessage(roomId: string, content: string) {
+		if (!activeConvId || !user) return;
+		const id = "srm_" + crypto.randomUUID();
+		const res = await apiFetch<{ message: SecretRoomMessage; card_message: Message }>(
+			`/api/v1/conversations/${activeConvId}/secret-rooms/${encodeURIComponent(roomId)}/messages`,
+			{
+				body: { client_msg_id: id, content: content.trim() },
+			},
+		);
+		appendSecretRoomMessage(res.message);
+		if (res.card_message) updateMessage(res.card_message);
 	}
 
 	const contacts = useFriendsViewModel(friendInvite, run, refreshWorkspace);
@@ -742,6 +835,12 @@ export function useAppViewModel() {
 			handleSendMessage,
 			createDraw,
 			pickDraw,
+			createPoll,
+			votePoll,
+			secretRoomMessages,
+			createSecretRoom,
+			loadSecretRoomMessages,
+			sendSecretRoomMessage,
 		},
 		contacts: { ...contacts, startChat, friends, incomingFriends, outgoing },
 		settings: {

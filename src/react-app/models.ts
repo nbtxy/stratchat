@@ -1,7 +1,7 @@
-import type { DrawCardView } from "../shared/protocol";
+import type { DrawCardView, PollCardView, SecretRoomCardView, SecretRoomMessage } from "../shared/protocol";
 import { t } from "./i18n";
 
-export type { DrawCardView };
+export type { DrawCardView, PollCardView, SecretRoomCardView, SecretRoomMessage };
 
 export interface User {
 	user_id: string;
@@ -78,6 +78,48 @@ export function drawOf(message: Message): DrawCardView | null {
 				? { label: d.my_result.label, drawn_at: Number(d.my_result.drawn_at ?? 0) }
 				: null,
 		results: Array.isArray(d.results) ? d.results : null,
+	};
+}
+
+export function pollOf(message: Message): PollCardView | null {
+	if (message.type !== "poll") return null;
+	const raw = metaOf(message).poll;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const p = raw as Partial<PollCardView>;
+	if (typeof p.poll_id !== "string" || typeof p.title !== "string" || !Array.isArray(p.options)) {
+		return null;
+	}
+	return {
+		poll_id: p.poll_id,
+		creator_id: typeof p.creator_id === "string" ? p.creator_id : message.sender_id,
+		title: p.title,
+		is_anonymous: Boolean(p.is_anonymous),
+		total_votes: Number(p.total_votes ?? 0),
+		my_option_index: typeof p.my_option_index === "number" ? p.my_option_index : null,
+		options: p.options.map((opt, index) => ({
+			index: typeof opt.index === "number" ? opt.index : index,
+			label: String(opt.label ?? ""),
+			count: Number(opt.count ?? 0),
+			voters: Array.isArray(opt.voters) ? opt.voters : null,
+		})),
+	};
+}
+
+export function secretRoomOf(message: Message): SecretRoomCardView | null {
+	if (message.type !== "secret_room") return null;
+	const raw = metaOf(message).secret_room;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const r = raw as Partial<SecretRoomCardView>;
+	if (typeof r.room_id !== "string" || typeof r.title !== "string") return null;
+	return {
+		room_id: r.room_id,
+		creator_id: typeof r.creator_id === "string" ? r.creator_id : message.sender_id,
+		title: r.title,
+		expires_at: Number(r.expires_at ?? 0),
+		created_at: Number(r.created_at ?? message.created_at),
+		can_enter: Boolean(r.can_enter),
+		members: Array.isArray(r.members) ? r.members : null,
+		message_count: typeof r.message_count === "number" ? r.message_count : null,
 	};
 }
 export const chatTitle = (c: Conversation, id: string) => {

@@ -51,6 +51,31 @@ const createDrawSchema = z.object({
 	title: z.string().trim().min(1).max(80),
 	items: z.array(z.string().trim().min(1).max(60)).min(2).max(100),
 	is_public: z.boolean().default(false),
+	mentions: z.array(z.string().trim().min(1)).max(100).optional(),
+});
+
+const createPollSchema = z.object({
+	client_msg_id: z.string().trim().min(1).max(128),
+	title: z.string().trim().min(1).max(80),
+	options: z.array(z.string().trim().min(1).max(60)).min(2).max(20),
+	is_anonymous: z.boolean().default(false),
+	mentions: z.array(z.string().trim().min(1)).max(100).optional(),
+});
+
+const votePollSchema = z.object({
+	option_index: z.number().int().min(0).max(19),
+});
+
+const createSecretRoomSchema = z.object({
+	client_msg_id: z.string().trim().min(1).max(128),
+	title: z.string().trim().min(1).max(80),
+	member_user_ids: z.array(z.string().trim().min(1)).min(1).max(100),
+	duration_minutes: z.number().int().min(1).max(1440),
+});
+
+const sendSecretRoomMessageSchema = z.object({
+	client_msg_id: z.string().trim().min(1).max(128),
+	content: z.string().trim().min(1).max(MAX_MESSAGE_LENGTH),
 });
 
 const readSchema = z.object({
@@ -729,6 +754,7 @@ conversationRoutes.post("/:conversationId/draws", validateBody(createDrawSchema)
 			title: body.title,
 			items: body.items,
 			isPublic: body.is_public,
+			mentions: body.mentions,
 		})
 		.catch((err: unknown) => {
 			if (err instanceof Error && err.message === "friend_required") {
@@ -769,6 +795,163 @@ conversationRoutes.post("/:conversationId/draws/:drawId/pick", async (c) => {
 
 	return c.json(res);
 });
+
+conversationRoutes.post("/:conversationId/polls", validateBody(createPollSchema), async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const body = c.req.valid("json");
+	const db = c.get("db");
+	await assertMember(db, conversationId, auth.userId);
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	const message = await stub
+		.createPoll({
+			conversationId,
+			clientMsgId: body.client_msg_id,
+			senderId: auth.userId,
+			title: body.title,
+			options: body.options,
+			isAnonymous: body.is_anonymous,
+			mentions: body.mentions,
+		})
+		.catch((err: unknown) => {
+			if (err instanceof Error && err.message === "friend_required") {
+				throw new ApiError(403, "friend_required");
+			}
+			if (err instanceof Error && err.message === "invalid_poll") {
+				throw new ApiError(400, "invalid_request");
+			}
+			throw err;
+		});
+
+	return c.json({ message }, 201);
+});
+
+conversationRoutes.post("/:conversationId/polls/:pollId/vote", validateBody(votePollSchema), async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const pollId = c.req.param("pollId");
+	const body = c.req.valid("json");
+	const db = c.get("db");
+	await assertMember(db, conversationId, auth.userId);
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	const res = await stub
+		.votePoll({
+			conversationId,
+			pollId,
+			userId: auth.userId,
+			optionIndex: body.option_index,
+		})
+		.catch((err: unknown) => {
+			if (err instanceof Error && err.message === "poll_not_found") {
+				throw new ApiError(404, "poll_not_found");
+			}
+			if (err instanceof Error && err.message === "invalid_poll_option") {
+				throw new ApiError(400, "invalid_poll_option");
+			}
+			throw err;
+		});
+
+	return c.json(res);
+});
+
+conversationRoutes.post(
+	"/:conversationId/secret-rooms",
+	validateBody(createSecretRoomSchema),
+	async (c) => {
+		const auth = getAuth(c);
+		const conversationId = c.req.param("conversationId");
+		const body = c.req.valid("json");
+		const db = c.get("db");
+		await assertMember(db, conversationId, auth.userId);
+
+		const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+		const message = await stub
+			.createSecretRoom({
+				conversationId,
+				clientMsgId: body.client_msg_id,
+				senderId: auth.userId,
+				title: body.title,
+				memberUserIds: body.member_user_ids,
+				durationMinutes: body.duration_minutes,
+			})
+			.catch((err: unknown) => {
+				if (err instanceof Error && err.message === "invalid_secret_room") {
+					throw new ApiError(400, "invalid_request");
+				}
+				throw err;
+			});
+
+		return c.json({ message }, 201);
+	},
+);
+
+conversationRoutes.get("/:conversationId/secret-rooms/:roomId/messages", async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const roomId = c.req.param("roomId");
+	const db = c.get("db");
+	await assertMember(db, conversationId, auth.userId);
+
+	const sinceSeq = Math.max(0, Number.parseInt(c.req.query("since_seq") ?? "0", 10) || 0);
+	const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "100", 10) || 100));
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	const res = await stub
+		.listSecretRoomMessages(conversationId, roomId, auth.userId, sinceSeq, limit)
+		.catch((err: unknown) => {
+			if (err instanceof Error && err.message === "secret_room_not_found") {
+				throw new ApiError(404, "secret_room_not_found");
+			}
+			if (err instanceof Error && err.message === "forbidden") {
+				throw new ApiError(403, "forbidden");
+			}
+			throw err;
+		});
+
+	return c.json(res);
+});
+
+conversationRoutes.post(
+	"/:conversationId/secret-rooms/:roomId/messages",
+	validateBody(sendSecretRoomMessageSchema),
+	async (c) => {
+		const auth = getAuth(c);
+		const conversationId = c.req.param("conversationId");
+		const roomId = c.req.param("roomId");
+		const body = c.req.valid("json");
+		const db = c.get("db");
+		await assertMember(db, conversationId, auth.userId);
+
+		const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+		const res = await stub
+			.sendSecretRoomMessage({
+				conversationId,
+				roomId,
+				clientMsgId: body.client_msg_id,
+				senderId: auth.userId,
+				content: body.content,
+			})
+			.catch((err: unknown) => {
+				if (err instanceof Error && err.message === "secret_room_not_found") {
+					throw new ApiError(404, "secret_room_not_found");
+				}
+				if (err instanceof Error && err.message === "forbidden") {
+					throw new ApiError(403, "forbidden");
+				}
+				if (err instanceof Error && err.message === "secret_room_expired") {
+					throw new ApiError(409, "secret_room_expired");
+				}
+				if (err instanceof Error && err.message === "invalid_request") {
+					throw new ApiError(400, "invalid_request");
+				}
+				throw err;
+			});
+
+		return c.json(res, 201);
+	},
+);
 
 conversationRoutes.post("/:conversationId/read", validateBody(readSchema), async (c) => {
 	const auth = getAuth(c);

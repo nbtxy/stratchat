@@ -4,6 +4,10 @@ import type {
 	DrawCardView,
 	DrawResultEntry,
 	MessageType,
+	PollCardView,
+	PollOptionView,
+	SecretRoomCardView,
+	SecretRoomMessage,
 	WsEnvelope,
 	WsReadCursorPayload,
 	WsSendMessagePayload,
@@ -50,12 +54,87 @@ export interface CreateDrawInput {
 	title: string;
 	items: string[];
 	isPublic: boolean;
+	mentions?: string[];
 }
 
 export interface PickDrawInput {
 	conversationId: string;
 	drawId: string;
 	userId: string;
+}
+
+export interface CreatePollInput {
+	conversationId: string;
+	clientMsgId: string;
+	senderId: string;
+	title: string;
+	options: string[];
+	isAnonymous: boolean;
+	mentions?: string[];
+}
+
+export interface VotePollInput {
+	conversationId: string;
+	pollId: string;
+	userId: string;
+	optionIndex: number;
+}
+
+export interface CreateSecretRoomInput {
+	conversationId: string;
+	clientMsgId: string;
+	senderId: string;
+	title: string;
+	memberUserIds: string[];
+	durationMinutes: number;
+}
+
+export interface SendSecretRoomMessageInput {
+	conversationId: string;
+	roomId: string;
+	clientMsgId: string;
+	senderId: string;
+	content: string;
+}
+
+interface SecretRoomRow {
+	[key: string]: SqlStorageValue;
+	room_id: string;
+	message_id: string;
+	creator_id: string;
+	title: string;
+	expires_at: number;
+	created_at: number;
+}
+
+interface SecretRoomMessageRow {
+	[key: string]: SqlStorageValue;
+	seq: number;
+	room_id: string;
+	message_id: string;
+	client_msg_id: string;
+	sender_id: string;
+	content: string;
+	created_at: number;
+}
+
+interface PollRow {
+	[key: string]: SqlStorageValue;
+	poll_id: string;
+	message_id: string;
+	creator_id: string;
+	title: string;
+	is_anonymous: number;
+	options_json: string;
+	created_at: number;
+}
+
+interface PollVoteRow {
+	[key: string]: SqlStorageValue;
+	poll_id: string;
+	user_id: string;
+	option_index: number;
+	voted_at: number;
 }
 
 interface DrawRow {
@@ -128,6 +207,46 @@ export class ConversationDO extends Server<Env> {
 				PRIMARY KEY (draw_id, user_id),
 				UNIQUE (draw_id, slot_index)
 			);
+			CREATE TABLE IF NOT EXISTS polls (
+				poll_id TEXT PRIMARY KEY,
+				message_id TEXT UNIQUE NOT NULL,
+				creator_id TEXT NOT NULL,
+				title TEXT NOT NULL,
+				is_anonymous INTEGER NOT NULL DEFAULT 0,
+				options_json TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS poll_votes (
+				poll_id TEXT NOT NULL,
+				user_id TEXT NOT NULL,
+				option_index INTEGER NOT NULL,
+				voted_at INTEGER NOT NULL,
+				PRIMARY KEY (poll_id, user_id)
+			);
+			CREATE TABLE IF NOT EXISTS secret_rooms (
+				room_id TEXT PRIMARY KEY,
+				message_id TEXT UNIQUE NOT NULL,
+				creator_id TEXT NOT NULL,
+				title TEXT NOT NULL,
+				expires_at INTEGER NOT NULL,
+				created_at INTEGER NOT NULL
+			);
+			CREATE TABLE IF NOT EXISTS secret_room_members (
+				room_id TEXT NOT NULL,
+				user_id TEXT NOT NULL,
+				PRIMARY KEY (room_id, user_id)
+			);
+			CREATE TABLE IF NOT EXISTS secret_room_messages (
+				seq INTEGER PRIMARY KEY AUTOINCREMENT,
+				room_id TEXT NOT NULL,
+				message_id TEXT UNIQUE NOT NULL,
+				client_msg_id TEXT UNIQUE NOT NULL,
+				sender_id TEXT NOT NULL,
+				content TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			);
+			CREATE INDEX IF NOT EXISTS idx_secret_room_messages_room_seq
+				ON secret_room_messages (room_id, seq);
 		`);
 		const cols = this.ctx.storage.sql
 			.exec<{ name: string }>(`PRAGMA table_info(messages)`)
@@ -202,30 +321,137 @@ export class ConversationDO extends Server<Env> {
 		};
 	}
 
-	private toMessage(row: MessageRow, conversationId: string, viewerUserId?: string): ConversationMessage {
-		let metadataJson = row.metadata_json ?? undefined;
-		if (row.type === "draw") {
-			const draw = this.ctx.storage.sql
-				.exec<DrawRow>(
-					`SELECT draw_id, message_id, creator_id, title, is_public, items_json, total_slots, created_at
-					 FROM draws WHERE message_id = ?`,
-					String(row.message_id),
+	private buildPollView(poll: PollRow, viewerUserId?: string): PollCardView {
+		let optionLabels: string[] = [];
+		try {
+			const parsed = JSON.parse(String(poll.options_json));
+			if (Array.isArray(parsed)) {
+				optionLabels = parsed.filter((v): v is string => typeof v === "string");
+			}
+		} catch {
+			optionLabels = [];
+		}
+		const votes = this.ctx.storage.sql
+			.exec<PollVoteRow>(
+				`SELECT poll_id, user_id, option_index, voted_at
+				 FROM poll_votes
+				 WHERE poll_id = ?
+				 ORDER BY voted_at ASC`,
+				poll.poll_id,
+			)
+			.toArray();
+		const isAnonymous = Number(poll.is_anonymous) === 1;
+		let myOptionIndex: number | null = null;
+		const counts = optionLabels.map(() => 0);
+		const votersByOption: string[][] = optionLabels.map(() => []);
+		for (const v of votes) {
+			const idx = Number(v.option_index);
+			if (idx >= 0 && idx < optionLabels.length) {
+				counts[idx] += 1;
+				if (!isAnonymous) votersByOption[idx].push(String(v.user_id));
+				if (viewerUserId && String(v.user_id) === viewerUserId) {
+					myOptionIndex = idx;
+				}
+			}
+		}
+		const options: PollOptionView[] = optionLabels.map((label, index) => ({
+			index,
+			label,
+			count: counts[index],
+			voters: isAnonymous ? null : votersByOption[index],
+		}));
+		return {
+			poll_id: String(poll.poll_id),
+			creator_id: String(poll.creator_id),
+			title: String(poll.title),
+			is_anonymous: isAnonymous,
+			total_votes: votes.length,
+			my_option_index: myOptionIndex,
+			options,
+		};
+	}
+
+	private buildSecretRoomView(room: SecretRoomRow, viewerUserId?: string): SecretRoomCardView {
+		const memberRows = this.ctx.storage.sql
+			.exec<{ user_id: string }>(
+				`SELECT user_id FROM secret_room_members WHERE room_id = ? ORDER BY user_id ASC`,
+				room.room_id,
+			)
+			.toArray();
+		const memberIds = memberRows.map((r) => String(r.user_id));
+		const canEnter = Boolean(viewerUserId) && memberIds.includes(viewerUserId!);
+		let messageCount: number | null = null;
+		if (canEnter) {
+			const countRow = this.ctx.storage.sql
+				.exec<{ cnt: number }>(
+					`SELECT COUNT(*) AS cnt FROM secret_room_messages WHERE room_id = ?`,
+					room.room_id,
 				)
 				.toArray()[0];
-			if (draw) {
-				let base: Record<string, unknown> = {};
-				if (metadataJson) {
-					try {
-						const parsed = JSON.parse(metadataJson);
-						if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-							base = parsed as Record<string, unknown>;
-						}
-					} catch {
-						// Ignore malformed metadata JSON.
+			messageCount = Number(countRow?.cnt ?? 0);
+		}
+		return {
+			room_id: String(room.room_id),
+			creator_id: String(room.creator_id),
+			title: String(room.title),
+			expires_at: Number(room.expires_at),
+			created_at: Number(room.created_at),
+			can_enter: canEnter,
+			members: canEnter ? memberIds : null,
+			message_count: messageCount,
+		};
+	}
+
+	private toMessage(row: MessageRow, conversationId: string, viewerUserId?: string): ConversationMessage {
+		let metadataJson = row.metadata_json ?? undefined;
+		if (row.type === "draw" || row.type === "poll" || row.type === "secret_room") {
+			let base: Record<string, unknown> = {};
+			if (metadataJson) {
+				try {
+					const parsed = JSON.parse(metadataJson);
+					if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+						base = parsed as Record<string, unknown>;
 					}
+				} catch {
+					// Ignore malformed metadata JSON.
 				}
-				base.draw = this.buildDrawView(draw, viewerUserId);
-				metadataJson = JSON.stringify(base);
+			}
+			if (row.type === "draw") {
+				const draw = this.ctx.storage.sql
+					.exec<DrawRow>(
+						`SELECT draw_id, message_id, creator_id, title, is_public, items_json, total_slots, created_at
+						 FROM draws WHERE message_id = ?`,
+						String(row.message_id),
+					)
+					.toArray()[0];
+				if (draw) {
+					base.draw = this.buildDrawView(draw, viewerUserId);
+					metadataJson = JSON.stringify(base);
+				}
+			} else if (row.type === "poll") {
+				const poll = this.ctx.storage.sql
+					.exec<PollRow>(
+						`SELECT poll_id, message_id, creator_id, title, is_anonymous, options_json, created_at
+						 FROM polls WHERE message_id = ?`,
+						String(row.message_id),
+					)
+					.toArray()[0];
+				if (poll) {
+					base.poll = this.buildPollView(poll, viewerUserId);
+					metadataJson = JSON.stringify(base);
+				}
+			} else if (row.type === "secret_room") {
+				const room = this.ctx.storage.sql
+					.exec<SecretRoomRow>(
+						`SELECT room_id, message_id, creator_id, title, expires_at, created_at
+						 FROM secret_rooms WHERE message_id = ?`,
+						String(row.message_id),
+					)
+					.toArray()[0];
+				if (room) {
+					base.secret_room = this.buildSecretRoomView(room, viewerUserId);
+					metadataJson = JSON.stringify(base);
+				}
 			}
 		}
 		return {
@@ -404,7 +630,10 @@ export class ConversationDO extends Server<Env> {
 		const messageId = prefixedId("msg");
 		const drawId = prefixedId("drw");
 		const content = `🎲 ${title}`;
-		const baseMeta = JSON.stringify({ draw_id: drawId });
+		const mentions = input.mentions?.filter((id) => typeof id === "string" && id.trim().length > 0);
+		const baseMeta = JSON.stringify(
+			mentions?.length ? { draw_id: drawId, mentions } : { draw_id: drawId },
+		);
 
 		const inserted = this.ctx.storage.sql
 			.exec<MessageRow>(
@@ -533,6 +762,426 @@ export class ConversationDO extends Server<Env> {
 		return {
 			message: this.toMessage(msgRow, conversationId, input.userId),
 			already_drawn: false,
+		};
+	}
+
+	async createPoll(input: CreatePollInput): Promise<ConversationMessage & { duplicate?: boolean }> {
+		this.ensureSchema();
+		const conversationId = this.getConversationId(input.conversationId);
+		const title = input.title.trim();
+		const options = input.options.map((opt) => opt.trim()).filter(Boolean);
+		if (!title || title.length > 80 || options.length < 2 || options.length > 20) {
+			throw new Error("invalid_poll");
+		}
+		if (options.some((opt) => opt.length > 60)) {
+			throw new Error("invalid_poll");
+		}
+
+		const denied = await this.env.DB.prepare(
+			`SELECT 1 FROM conversations c LEFT JOIN friendships f ON c.dm_key='dm_human:' || f.pair_key
+				 WHERE c.conversation_id=? AND c.type='dm_human' AND COALESCE(f.status, '')<>'accepted'`,
+		)
+			.bind(conversationId)
+			.first();
+		if (denied) throw new Error("friend_required");
+
+		const existing = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+				 FROM messages WHERE client_msg_id = ?`,
+				input.clientMsgId,
+			)
+			.toArray()[0];
+		if (existing) {
+			if (existing.sender_id !== input.senderId) throw new Error("Message identifier conflict.");
+			return { ...this.toMessage(existing, conversationId, input.senderId), duplicate: true };
+		}
+
+		const now = Date.now();
+		const messageId = prefixedId("msg");
+		const pollId = prefixedId("pol");
+		const content = `📊 ${title}`;
+		const mentions = input.mentions?.filter((id) => typeof id === "string" && id.trim().length > 0);
+		const baseMeta = JSON.stringify(
+			mentions?.length ? { poll_id: pollId, mentions } : { poll_id: pollId },
+		);
+
+		const inserted = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`INSERT INTO messages (message_id, client_msg_id, sender_id, type, content, metadata_json, visible_to_json, created_at)
+				 VALUES (?, ?, ?, 'poll', ?, ?, NULL, ?)
+				 RETURNING seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at`,
+				messageId,
+				input.clientMsgId,
+				input.senderId,
+				content,
+				baseMeta,
+				now,
+			)
+			.toArray()[0];
+
+		this.ctx.storage.sql.exec(
+			`INSERT INTO polls (poll_id, message_id, creator_id, title, is_anonymous, options_json, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			pollId,
+			messageId,
+			input.senderId,
+			title,
+			input.isAnonymous ? 1 : 0,
+			JSON.stringify(options),
+			now,
+		);
+
+		const message = this.toMessage(inserted, conversationId, input.senderId);
+		await this.env.DB.prepare(
+			`UPDATE conversations SET latest_seq=?, last_preview=?, last_sender_id=?, updated_at=?
+			 WHERE conversation_id=? AND latest_seq < ?`,
+		)
+			.bind(message.seq, message.content.slice(0, 160), message.sender_id, now, conversationId, message.seq)
+			.run();
+
+		this.broadcastProjectedMessage("message.created", inserted, conversationId);
+		if (this.env.APNS_KEY_ID) this.ctx.waitUntil(this.notifyAppleDevices(message));
+
+		return message;
+	}
+
+	async votePoll(
+		input: VotePollInput,
+	): Promise<{ message: ConversationMessage; already_voted: boolean }> {
+		this.ensureSchema();
+		const conversationId = this.getConversationId(input.conversationId);
+		const poll = this.ctx.storage.sql
+			.exec<PollRow>(
+				`SELECT poll_id, message_id, creator_id, title, is_anonymous, options_json, created_at
+				 FROM polls WHERE poll_id = ?`,
+				input.pollId,
+			)
+			.toArray()[0];
+		if (!poll) throw new Error("poll_not_found");
+
+		const msgRow = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+				 FROM messages WHERE message_id = ?`,
+				String(poll.message_id),
+			)
+			.toArray()[0];
+		if (!msgRow) throw new Error("poll_not_found");
+
+		let options: string[] = [];
+		try {
+			const parsed = JSON.parse(String(poll.options_json));
+			if (Array.isArray(parsed)) options = parsed.filter((v): v is string => typeof v === "string");
+		} catch {
+			options = [];
+		}
+		if (!Number.isInteger(input.optionIndex) || input.optionIndex < 0 || input.optionIndex >= options.length) {
+			throw new Error("invalid_poll_option");
+		}
+
+		const existingVote = this.ctx.storage.sql
+			.exec<PollVoteRow>(
+				`SELECT poll_id, user_id, option_index, voted_at
+				 FROM poll_votes WHERE poll_id = ? AND user_id = ?`,
+				input.pollId,
+				input.userId,
+			)
+			.toArray()[0];
+		if (existingVote) {
+			return {
+				message: this.toMessage(msgRow, conversationId, input.userId),
+				already_voted: true,
+			};
+		}
+
+		const now = Date.now();
+		this.ctx.storage.sql.exec(
+			`INSERT INTO poll_votes (poll_id, user_id, option_index, voted_at)
+			 VALUES (?, ?, ?, ?)`,
+			input.pollId,
+			input.userId,
+			input.optionIndex,
+			now,
+		);
+
+		this.broadcastProjectedMessage("message.updated", msgRow, conversationId);
+		return {
+			message: this.toMessage(msgRow, conversationId, input.userId),
+			already_voted: false,
+		};
+	}
+
+	private toSecretRoomMessage(row: SecretRoomMessageRow, conversationId: string): SecretRoomMessage {
+		return {
+			seq: Number(row.seq),
+			room_id: String(row.room_id),
+			conversation_id: conversationId,
+			message_id: String(row.message_id),
+			client_msg_id: String(row.client_msg_id),
+			sender_id: String(row.sender_id),
+			content: String(row.content),
+			created_at: Number(row.created_at),
+		};
+	}
+
+	private getSecretRoomMembers(roomId: string): string[] {
+		return this.ctx.storage.sql
+			.exec<{ user_id: string }>(
+				`SELECT user_id FROM secret_room_members WHERE room_id = ? ORDER BY user_id ASC`,
+				roomId,
+			)
+			.toArray()
+			.map((r) => String(r.user_id));
+	}
+
+	async createSecretRoom(
+		input: CreateSecretRoomInput,
+	): Promise<ConversationMessage & { duplicate?: boolean }> {
+		this.ensureSchema();
+		const conversationId = this.getConversationId(input.conversationId);
+		const title = input.title.trim();
+		const durationMinutes = Math.trunc(input.durationMinutes);
+		const uniqueMembers = Array.from(new Set(input.memberUserIds.map((id) => id.trim()).filter(Boolean)));
+		if (
+			!title ||
+			title.length > 80 ||
+			uniqueMembers.length < 1 ||
+			uniqueMembers.length > 100 ||
+			!Number.isFinite(durationMinutes) ||
+			durationMinutes < 1 ||
+			durationMinutes > 1440
+		) {
+			throw new Error("invalid_secret_room");
+		}
+
+		const conv = await this.env.DB.prepare(
+			`SELECT type FROM conversations WHERE conversation_id = ?`,
+		)
+			.bind(conversationId)
+			.first<{ type: string }>();
+		if (!conv || conv.type !== "group") {
+			throw new Error("invalid_secret_room");
+		}
+
+		const { results: validRows } = await this.env.DB.prepare(
+			`SELECT user_id FROM conversation_members
+			 WHERE conversation_id = ?
+			   AND user_id IN (SELECT value FROM json_each(?))`,
+		)
+			.bind(conversationId, JSON.stringify(uniqueMembers))
+			.all<{ user_id: string }>();
+		if (validRows.length !== uniqueMembers.length) {
+			throw new Error("invalid_secret_room");
+		}
+
+		const existing = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+				 FROM messages WHERE client_msg_id = ?`,
+				input.clientMsgId,
+			)
+			.toArray()[0];
+		if (existing) {
+			if (existing.sender_id !== input.senderId) throw new Error("Message identifier conflict.");
+			return { ...this.toMessage(existing, conversationId, input.senderId), duplicate: true };
+		}
+
+		const now = Date.now();
+		const expiresAt = now + durationMinutes * 60 * 1000;
+		const messageId = prefixedId("msg");
+		const roomId = prefixedId("srm");
+		const content = `🕵️ ${title}`;
+		const baseMeta = JSON.stringify({ room_id: roomId });
+
+		const inserted = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`INSERT INTO messages (message_id, client_msg_id, sender_id, type, content, metadata_json, visible_to_json, created_at)
+				 VALUES (?, ?, ?, 'secret_room', ?, ?, NULL, ?)
+				 RETURNING seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at`,
+				messageId,
+				input.clientMsgId,
+				input.senderId,
+				content,
+				baseMeta,
+				now,
+			)
+			.toArray()[0];
+
+		this.ctx.storage.sql.exec(
+			`INSERT INTO secret_rooms (room_id, message_id, creator_id, title, expires_at, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?)`,
+			roomId,
+			messageId,
+			input.senderId,
+			title,
+			expiresAt,
+			now,
+		);
+
+		for (const uid of uniqueMembers) {
+			this.ctx.storage.sql.exec(
+				`INSERT OR IGNORE INTO secret_room_members (room_id, user_id) VALUES (?, ?)`,
+				roomId,
+				uid,
+			);
+		}
+
+		const message = this.toMessage(inserted, conversationId, input.senderId);
+		await this.env.DB.prepare(
+			`UPDATE conversations SET latest_seq=?, last_preview=?, last_sender_id=?, updated_at=?
+			 WHERE conversation_id=? AND latest_seq < ?`,
+		)
+			.bind(message.seq, message.content.slice(0, 160), message.sender_id, now, conversationId, message.seq)
+			.run();
+
+		this.broadcastProjectedMessage("message.created", inserted, conversationId);
+		return message;
+	}
+
+	async listSecretRoomMessages(
+		conversationId: string,
+		roomId: string,
+		userId: string,
+		sinceSeq = 0,
+		limit = 100,
+	): Promise<{
+		room: SecretRoomCardView;
+		messages: SecretRoomMessage[];
+	}> {
+		this.ensureSchema();
+		const cid = this.getConversationId(conversationId);
+		const room = this.ctx.storage.sql
+			.exec<SecretRoomRow>(
+				`SELECT room_id, message_id, creator_id, title, expires_at, created_at
+				 FROM secret_rooms WHERE room_id = ?`,
+				roomId,
+			)
+			.toArray()[0];
+		if (!room) throw new Error("secret_room_not_found");
+
+		const members = this.getSecretRoomMembers(roomId);
+		if (!members.includes(userId)) {
+			throw new Error("forbidden");
+		}
+
+		const safeLimit = Math.min(Math.max(1, limit), MAX_SYNC_BATCH);
+		const rows = this.ctx.storage.sql
+			.exec<SecretRoomMessageRow>(
+				`SELECT seq, room_id, message_id, client_msg_id, sender_id, content, created_at
+				 FROM secret_room_messages
+				 WHERE room_id = ? AND seq > ?
+				 ORDER BY seq ASC
+				 LIMIT ?`,
+				roomId,
+				Math.max(0, sinceSeq),
+				safeLimit,
+			)
+			.toArray();
+
+		return {
+			room: this.buildSecretRoomView(room, userId),
+			messages: rows.map((r) => this.toSecretRoomMessage(r, cid)),
+		};
+	}
+
+	async sendSecretRoomMessage(
+		input: SendSecretRoomMessageInput,
+	): Promise<{ message: SecretRoomMessage; card_message: ConversationMessage; duplicate?: boolean }> {
+		this.ensureSchema();
+		const conversationId = this.getConversationId(input.conversationId);
+		const content = input.content.trim();
+		if (!content || content.length > MAX_MESSAGE_LENGTH) {
+			throw new Error("invalid_request");
+		}
+
+		const room = this.ctx.storage.sql
+			.exec<SecretRoomRow>(
+				`SELECT room_id, message_id, creator_id, title, expires_at, created_at
+				 FROM secret_rooms WHERE room_id = ?`,
+				input.roomId,
+			)
+			.toArray()[0];
+		if (!room) throw new Error("secret_room_not_found");
+
+		const members = this.getSecretRoomMembers(input.roomId);
+		if (!members.includes(input.senderId)) {
+			throw new Error("forbidden");
+		}
+
+		const msgRow = this.ctx.storage.sql
+			.exec<MessageRow>(
+				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
+				 FROM messages WHERE message_id = ?`,
+				String(room.message_id),
+			)
+			.toArray()[0];
+		if (!msgRow) throw new Error("secret_room_not_found");
+
+		const existing = this.ctx.storage.sql
+			.exec<SecretRoomMessageRow>(
+				`SELECT seq, room_id, message_id, client_msg_id, sender_id, content, created_at
+				 FROM secret_room_messages WHERE client_msg_id = ?`,
+				input.clientMsgId,
+			)
+			.toArray()[0];
+		if (existing) {
+			if (existing.sender_id !== input.senderId) throw new Error("Message identifier conflict.");
+			return {
+				message: this.toSecretRoomMessage(existing, conversationId),
+				card_message: this.toMessage(msgRow, conversationId, input.senderId),
+				duplicate: true,
+			};
+		}
+
+		const now = Date.now();
+		if (now >= Number(room.expires_at)) {
+			throw new Error("secret_room_expired");
+		}
+
+		const messageId = prefixedId("srm_msg");
+		const inserted = this.ctx.storage.sql
+			.exec<SecretRoomMessageRow>(
+				`INSERT INTO secret_room_messages (room_id, message_id, client_msg_id, sender_id, content, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?)
+				 RETURNING seq, room_id, message_id, client_msg_id, sender_id, content, created_at`,
+				input.roomId,
+				messageId,
+				input.clientMsgId,
+				input.senderId,
+				content,
+				now,
+			)
+			.toArray()[0];
+
+		const secretMsg = this.toSecretRoomMessage(inserted, conversationId);
+		const memberSet = new Set(members);
+
+		// Deliver secret room events strictly to allowed members only.
+		const secretFrame = this.envelope("secret_room.message", secretMsg);
+		for (const conn of this.getConnections<ConnState>()) {
+			const uid = conn.state?.userId;
+			if (!uid || !memberSet.has(uid)) continue;
+			conn.send(secretFrame);
+			conn.send(this.envelope("message.updated", this.toMessage(msgRow, conversationId, uid)));
+		}
+		this.ctx.waitUntil(
+			notifyOnlineMembers(this.env, conversationId, "secret_room.message", secretMsg, undefined, members),
+		);
+		this.ctx.waitUntil(
+			notifyOnlineMembers(
+				this.env,
+				conversationId,
+				"message.updated",
+				this.toMessage(msgRow, conversationId, members[0]),
+				undefined,
+				members,
+			),
+		);
+
+		return {
+			message: secretMsg,
+			card_message: this.toMessage(msgRow, conversationId, input.senderId),
 		};
 	}
 

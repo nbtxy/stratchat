@@ -67,6 +67,38 @@ export function insertMention(
 	return { nextText, nextCursor: mention.start + inserted.length };
 }
 
+export function deleteMentionBeforeCursor(
+	text: string,
+	cursor: number,
+	members: Member[],
+	allLabel: string,
+): { nextText: string; nextCursor: number } | null {
+	if (cursor <= 1 || cursor > text.length) return null;
+	const before = text.slice(0, cursor);
+	const names = new Set<string>([allLabel, ...ALL_TOKENS]);
+	for (const m of members) {
+		const n = m.display_name?.trim();
+		if (n) names.add(n);
+	}
+	const sorted = Array.from(names).sort((a, b) => b.length - a.length);
+	const lowerBefore = before.toLowerCase();
+	for (const name of sorted) {
+		const tokenWithSpace = `@${name.toLowerCase()} `;
+		const tokenExact = `@${name.toLowerCase()}`;
+		for (const tok of [tokenWithSpace, tokenExact]) {
+			if (!lowerBefore.endsWith(tok)) continue;
+			const start = before.length - tok.length;
+			if (start === 0 || /\s/.test(before[start - 1])) {
+				return {
+					nextText: text.slice(0, start) + text.slice(cursor),
+					nextCursor: start,
+				};
+			}
+		}
+	}
+	return null;
+}
+
 export function resolveMentionIds(
 	content: string,
 	members: Member[],

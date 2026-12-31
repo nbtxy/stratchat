@@ -1,8 +1,11 @@
 import { AttachmentButton } from "./AttachmentButton";
 import { DrawCard, DrawComposerSheet } from "./DrawCard";
+import { PollCard, PollComposerSheet } from "./PollCard";
+import { SecretRoomCard, SecretRoomComposerSheet, SecretRoomModal } from "./SecretRoomCard";
 import { t } from "./i18n";
 import {
 	activeMentionQuery,
+	deleteMentionBeforeCursor,
 	insertMention,
 	mentionCandidates,
 	splitMentionSegments,
@@ -12,7 +15,14 @@ import {
 import type { WorkspaceModel } from "./useAppViewModel";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
-import { chatTitle, metaOf, type Conversation, type User, type Message } from "./models";
+import {
+	chatTitle,
+	metaOf,
+	type Conversation,
+	type User,
+	type Message,
+	type SecretRoomCardView,
+} from "./models";
 import { Avatar, Badge, Icon, Inbox, Menu, chatTime } from "./WorkspaceUI";
 
 // Keep untrusted reports as text and links. Remote images can track readers.
@@ -47,6 +57,9 @@ function ChatMessage({
 	run,
 	loadFile,
 	pickDraw,
+	votePoll,
+	openSecretRoom,
+	onMentionSender,
 	setReply,
 }: {
 	m: Message;
@@ -55,6 +68,9 @@ function ChatMessage({
 	run: (action: () => Promise<unknown>) => void;
 	loadFile: WorkspaceModel["chats"]["loadFile"];
 	pickDraw: WorkspaceModel["chats"]["pickDraw"];
+	votePoll: WorkspaceModel["chats"]["votePoll"];
+	openSecretRoom: (room: SecretRoomCardView) => void;
+	onMentionSender?: (displayName: string) => void;
 	setReply: (m: Message) => void;
 }) {
 	const mine = m.sender_id === user.user_id;
@@ -62,9 +78,21 @@ function ChatMessage({
 	const label = sender?.display_name || t("chat.memberFallback");
 	const meta = metaOf(m);
 	const groupLabel = !mine && activeConv.type === "group";
+	const canQuickMention = groupLabel && Boolean(sender?.display_name?.trim()) && Boolean(onMentionSender);
 	return (
 		<div className={"message" + (mine ? " mine" : "")}>
-			<Avatar src={sender?.avatar_url} name={label} kind={m.sender_type} size={40} />
+			{canQuickMention ? (
+				<button
+					type="button"
+					className="avatarBtn"
+					title={`@${sender?.display_name?.trim()}`}
+					onClick={() => onMentionSender?.(sender!.display_name!.trim())}
+				>
+					<Avatar src={sender?.avatar_url} name={label} kind={m.sender_type} size={40} />
+				</button>
+			) : (
+				<Avatar src={sender?.avatar_url} name={label} kind={m.sender_type} size={40} />
+			)}
 			<div className="messageBody">
 				{groupLabel && (
 					<div className="sender">
@@ -75,6 +103,10 @@ function ChatMessage({
 				{typeof meta.quote === "string" && <div className="quote">{meta.quote}</div>}
 				{m.type === "draw" ? (
 					<DrawCard message={m} activeConv={activeConv} user={user} run={run} pickDraw={pickDraw} />
+				) : m.type === "poll" ? (
+					<PollCard message={m} activeConv={activeConv} user={user} run={run} votePoll={votePoll} />
+				) : m.type === "secret_room" ? (
+					<SecretRoomCard message={m} onOpen={openSecretRoom} />
 				) : m.type === "media" && typeof meta.key === "string" ? (
 					<AttachmentButton key={meta.key} fileKey={meta.key} name={String(meta.name || m.content)}
 						meta={meta} loadFile={loadFile} run={run} />
@@ -143,11 +175,21 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 		handleSendMessage,
 		createDraw,
 		pickDraw,
+		createPoll,
+		votePoll,
+		secretRoomMessages,
+		createSecretRoom,
+		loadSecretRoomMessages,
+		sendSecretRoomMessage,
 	} = model;
 	const picker = useRef<HTMLInputElement>(null);
 	const composer = useRef<HTMLTextAreaElement>(null);
 	const end = useRef<HTMLDivElement>(null);
 	const [drawComposerOpen, setDrawComposerOpen] = useState(false);
+	const [pollComposerOpen, setPollComposerOpen] = useState(false);
+	const [secretRoomComposerOpen, setSecretRoomComposerOpen] = useState(false);
+	const [activeSecretRoom, setActiveSecretRoom] = useState<SecretRoomCardView | null>(null);
+	const [draggingFile, setDraggingFile] = useState(false);
 	const [mentionState, setMentionState] = useState<ActiveMention | null>(null);
 	const [mentionIndex, setMentionIndex] = useState(0);
 	const mentionList: MentionTarget[] =
@@ -158,7 +200,31 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 		setMentionState(null);
 		setMentionIndex(0);
 		setDrawComposerOpen(false);
+		setPollComposerOpen(false);
+		setSecretRoomComposerOpen(false);
+		setActiveSecretRoom(null);
+		setDraggingFile(false);
 	}, [activeConvId]);
+	const quickMentionMember = (displayName: string) => {
+		const trimmed = displayName.trim();
+		if (!trimmed) return;
+		const el = composer.current;
+		const cursor = el?.selectionStart ?? draft.length;
+		const prefix = draft.slice(0, cursor);
+		const suffix = draft.slice(cursor);
+		const needsSpace = prefix.length > 0 && !/\s$/.test(prefix);
+		const inserted = `${needsSpace ? " " : ""}@${trimmed} `;
+		const nextText = prefix + inserted + suffix;
+		const nextCursor = prefix.length + inserted.length;
+		setDraft(nextText);
+		setMentionState(null);
+		requestAnimationFrame(() => {
+			const field = composer.current;
+			if (!field) return;
+			field.focus();
+			field.setSelectionRange(nextCursor, nextCursor);
+		});
+	};
 	const syncMention = (text: string, cursor: number | null) => {
 		if (activeConv?.type !== "group" || cursor === null) {
 			setMentionState(null);
@@ -310,7 +376,27 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 			</Inbox>}
 			<main className="chat">
 				{activeConv ? (
-					<div className="thread" key={activeConv.conversation_id}>
+					<div
+						className={"thread" + (draggingFile ? " dragOver" : "")}
+						key={activeConv.conversation_id}
+						onDragOver={(e) => {
+							if (e.dataTransfer.types.includes("Files")) {
+								e.preventDefault();
+								setDraggingFile(true);
+							}
+						}}
+						onDragLeave={(e) => {
+							if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+								setDraggingFile(false);
+							}
+						}}
+						onDrop={(e) => {
+							e.preventDefault();
+							setDraggingFile(false);
+							const file = e.dataTransfer.files?.[0];
+							if (file && !uploading) run(() => upload(file));
+						}}
+					>
 						<header>
 							<button
 								className="icon back"
@@ -365,6 +451,9 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 										run={run}
 										loadFile={loadFile}
 										pickDraw={pickDraw}
+										votePoll={votePoll}
+										openSecretRoom={(room) => setActiveSecretRoom(room)}
+										onMentionSender={activeConv.type === "group" ? quickMentionMember : undefined}
 										setReply={(message) => {
 											setReply(message);
 											composer.current?.focus();
@@ -433,6 +522,16 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 									<Icon name="draw" />
 									{t("draw.menuItem")}
 								</button>
+								<button onClick={() => setPollComposerOpen(true)}>
+									<Icon name="poll" />
+									{t("poll.menuItem")}
+								</button>
+								{activeConv.type === "group" && (
+									<button onClick={() => setSecretRoomComposerOpen(true)}>
+										<Icon name="secret" />
+										{t("secretRoom.menuItem")}
+									</button>
+								)}
 								{activeConv.type === "group" && (
 									<button onClick={() => route({ type: "group", mode: "invite" })}>
 										<Icon name="friends" />
@@ -454,6 +553,13 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 								onKeyUp={(e) => {
 									if (["ArrowUp", "ArrowDown", "Enter", "Escape", "Tab"].includes(e.key)) return;
 									syncMention(e.currentTarget.value, e.currentTarget.selectionStart);
+								}}
+								onPaste={(e) => {
+									const file = Array.from(e.clipboardData.files)[0];
+									if (file && !uploading) {
+										e.preventDefault();
+										run(() => upload(file));
+									}
 								}}
 								onKeyDown={(e) => {
 									if (mentionState && mentionList.length > 0) {
@@ -482,7 +588,50 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 											return;
 										}
 									}
-									if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+									if (e.key === "Escape" && reply) {
+										e.preventDefault();
+										setReply(null);
+										return;
+									}
+									if (
+										e.key === "Backspace" &&
+										activeConv.type === "group" &&
+										e.currentTarget.selectionStart === e.currentTarget.selectionEnd &&
+										e.currentTarget.selectionStart !== null
+									) {
+										const del = deleteMentionBeforeCursor(
+											draft,
+											e.currentTarget.selectionStart,
+											activeConv.members,
+											t("group.mentionAll"),
+										);
+										if (del) {
+											e.preventDefault();
+											setDraft(del.nextText);
+											setMentionState(null);
+											requestAnimationFrame(() => {
+												composer.current?.setSelectionRange(del.nextCursor, del.nextCursor);
+											});
+											return;
+										}
+									}
+									if (
+										e.key === "Enter" &&
+										(e.ctrlKey || e.metaKey) &&
+										!e.nativeEvent.isComposing &&
+										e.keyCode !== 229
+									) {
+										e.preventDefault();
+										const start = e.currentTarget.selectionStart ?? draft.length;
+										const endPos = e.currentTarget.selectionEnd ?? draft.length;
+										const nextText = draft.slice(0, start) + "\n" + draft.slice(endPos);
+										setDraft(nextText);
+										requestAnimationFrame(() => {
+											composer.current?.setSelectionRange(start + 1, start + 1);
+										});
+										return;
+									}
+									if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
 										e.preventDefault();
 										setMentionState(null);
 										void handleSendMessage();
@@ -501,10 +650,44 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 						</div>
 						{drawComposerOpen && (
 							<DrawComposerSheet
+								activeConv={activeConv}
+								user={user}
 								close={() => setDrawComposerOpen(false)}
 								onSubmit={async (drawTitle, drawItems, isPublic) => {
 									await createDraw(drawTitle, drawItems, isPublic);
 								}}
+							/>
+						)}
+						{pollComposerOpen && (
+							<PollComposerSheet
+								activeConv={activeConv}
+								user={user}
+								close={() => setPollComposerOpen(false)}
+								onSubmit={async (pollTitle, pollOptions, isAnonymous) => {
+									await createPoll(pollTitle, pollOptions, isAnonymous);
+								}}
+							/>
+						)}
+						{secretRoomComposerOpen && activeConv.type === "group" && (
+							<SecretRoomComposerSheet
+								activeConv={activeConv}
+								user={user}
+								close={() => setSecretRoomComposerOpen(false)}
+								onSubmit={async (roomTitle, memberUserIds, durationMinutes) => {
+									await createSecretRoom(roomTitle, memberUserIds, durationMinutes);
+								}}
+							/>
+						)}
+						{activeSecretRoom && (
+							<SecretRoomModal
+								room={activeSecretRoom}
+								activeConv={activeConv}
+								user={user}
+								messages={secretRoomMessages[activeSecretRoom.room_id] ?? []}
+								run={run}
+								loadMessages={loadSecretRoomMessages}
+								sendMessage={sendSecretRoomMessage}
+								close={() => setActiveSecretRoom(null)}
 							/>
 						)}
 					</div>
