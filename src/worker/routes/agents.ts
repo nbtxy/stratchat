@@ -89,16 +89,25 @@ async function ensureOfficialDealerForUser(
 	}
 }
 
-agentRoutes.get("/", async (c) => {
-	const auth = getAuth(c);
-	const db = c.get("db");
-	await ensureOfficialDealerForUser(db, auth.userId);
-	const rows = await db
+export async function listUserAgents(
+	db: AppEnv["Variables"]["db"],
+	userId: string,
+) {
+	let rows = await db
 		.select()
 		.from(agents)
-		.where(eq(agents.ownerUserId, auth.userId))
+		.where(eq(agents.ownerUserId, userId))
 		.orderBy(desc(agents.createdAt))
 		.all();
+	if (!rows.some((r) => r.personaKey === OFFICIAL_DEALER_PERSONA_KEY)) {
+		await ensureOfficialDealerForUser(db, userId);
+		rows = await db
+			.select()
+			.from(agents)
+			.where(eq(agents.ownerUserId, userId))
+			.orderBy(desc(agents.createdAt))
+			.all();
+	}
 	// Keep official Game Dealer pinned first
 	rows.sort((a, b) => {
 		const aDealer = a.personaKey === OFFICIAL_DEALER_PERSONA_KEY ? 0 : 1;
@@ -106,7 +115,13 @@ agentRoutes.get("/", async (c) => {
 		if (aDealer !== bDealer) return aDealer - bDealer;
 		return b.createdAt - a.createdAt;
 	});
-	return c.json({ agents: rows.map(toAgentSummary) });
+	return rows.map(toAgentSummary);
+}
+
+agentRoutes.get("/", async (c) => {
+	const auth = getAuth(c);
+	const db = c.get("db");
+	return c.json({ agents: await listUserAgents(db, auth.userId) });
 });
 
 agentRoutes.post("/", validateBody(createAgentSchema), async (c) => {

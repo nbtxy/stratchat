@@ -128,18 +128,26 @@ export function useAppViewModel() {
 		route({ type: "hidden", ids: conversations.filter(c => c.is_hidden).map(c => c.conversation_id) });
 	}, [conversations]);
 	const refreshFriends = useCallback(async () => {
-		const data = await apiFetch<{ friends: FriendItem[]; incoming: FriendItem[]; outgoing: FriendItem[] }>("/api/v1/friends");
+		const data = await apiFetch<{
+			friends: FriendItem[];
+			incoming: FriendItem[];
+			outgoing: FriendItem[];
+			agents?: AgentSummary[];
+		}>("/api/v1/friends");
 		setFriends(data.friends);
 		setOutgoing(data.outgoing);
 		setIncomingFriends(data.incoming);
+		if (Array.isArray(data.agents)) {
+			setAgents(data.agents);
+		}
 	}, []);
 	const refreshAgents = useCallback(async () => {
 		const data = await apiFetch<{ agents: AgentSummary[] }>("/api/v1/agents");
 		setAgents(data.agents);
 	}, []);
 	const refreshWorkspace = useCallback(async () => {
-		await Promise.all([refreshChats(), refreshFriends(), refreshAgents()]);
-	}, [refreshChats, refreshFriends, refreshAgents]);
+		await Promise.all([refreshChats(), refreshFriends()]);
+	}, [refreshChats, refreshFriends]);
 
 	useEffect(() => {
 		if (!loadSession()) return setLoading(false);
@@ -263,7 +271,6 @@ export function useAppViewModel() {
 	};
 	const sync = () => {
 		void refreshFriends().catch(report);
-		void refreshAgents().catch(report);
 		void refreshChats().then(rows => {
 			const chat = rows.find(c => c.conversation_id === active.current);
 			if (chat && !chat.is_hidden && chat.latest_seq > cursor.current)

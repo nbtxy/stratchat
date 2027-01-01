@@ -7,6 +7,7 @@ import type { AppEnv } from "../env";
 import { sendApnsPushToUser } from "../lib/apns";
 import { getAuth, requireUser } from "../lib/auth";
 import { makePairKey, prefixedId } from "../lib/crypto";
+import { listUserAgents } from "./agents";
 
 export const friendRoutes = new Hono<AppEnv>();
 
@@ -58,11 +59,14 @@ friendRoutes.get("/", async (c) => {
 	const auth = getAuth(c);
 	const db = c.get("db");
 
-	const rows = await db
-		.select()
-		.from(friendships)
-		.where(or(eq(friendships.requesterId, auth.userId), eq(friendships.addresseeId, auth.userId)))
-		.all();
+	const [rows, agentList] = await Promise.all([
+		db
+			.select()
+			.from(friendships)
+			.where(or(eq(friendships.requesterId, auth.userId), eq(friendships.addresseeId, auth.userId)))
+			.all(),
+		listUserAgents(db, auth.userId),
+	]);
 
 	const peerIds = Array.from(
 		new Set(rows.map((r) => (r.requesterId === auth.userId ? r.addresseeId : r.requesterId))),
@@ -117,7 +121,7 @@ friendRoutes.get("/", async (c) => {
 		}
 	}
 
-	return c.json({ friends, incoming, outgoing, blocked });
+	return c.json({ friends, incoming, outgoing, blocked, agents: agentList });
 });
 
 friendRoutes.post("/requests", validateBody(requestSchema), async (c) => {
