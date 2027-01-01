@@ -11,6 +11,7 @@ import { UserInboxDO } from "./do/UserInboxDO";
 import type { AppEnv } from "./env";
 import { IOS_BUNDLE_ID, MAC_BUNDLE_ID } from "./lib/apple";
 import { getAuth, requireUser } from "./lib/auth";
+import { agentRoutes } from "./routes/agents";
 import { authRoutes } from "./routes/auth";
 import { conversationRoutes } from "./routes/conversations";
 import { deviceRoutes } from "./routes/devices";
@@ -42,6 +43,7 @@ app.route("/api/v1/auth", authRoutes);
 app.route("/api/v1/media", mediaRoutes);
 app.route("/api/v1/devices", deviceRoutes);
 app.route("/api/v1/friends", friendRoutes);
+app.route("/api/v1/agents", agentRoutes);
 app.route("/api/v1/conversations", conversationRoutes);
 app.route("/", releaseRoutes);
 app.get("/.well-known/apple-app-site-association", (c) => {

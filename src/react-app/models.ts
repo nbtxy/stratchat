@@ -1,7 +1,21 @@
-import type { DrawCardView, PollCardView, SecretRoomCardView, SecretRoomMessage } from "../shared/protocol";
+import type {
+	AgentSummary,
+	DrawCardView,
+	HostSessionView,
+	PollCardView,
+	SecretRoomCardView,
+	SecretRoomMessage,
+} from "../shared/protocol";
 import { t } from "./i18n";
 
-export type { DrawCardView, PollCardView, SecretRoomCardView, SecretRoomMessage };
+export type {
+	AgentSummary,
+	DrawCardView,
+	HostSessionView,
+	PollCardView,
+	SecretRoomCardView,
+	SecretRoomMessage,
+};
 
 export interface User {
 	user_id: string;

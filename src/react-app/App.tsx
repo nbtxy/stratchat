@@ -136,6 +136,7 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 		copyGroupInviteLink,
 		groupInviteCopied,
 		availableFriends,
+		availableAgents,
 		submitGroup,
 	} = model;
 	const notice = error && (
@@ -226,7 +227,7 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 						) : groupStep === "invite" ? (
 							<>
 								<button onClick={() => setGroupStep("info")}>{t("common.back")}</button>
-								{availableFriends.length > 0 && (
+								{(availableFriends.length > 0 || availableAgents.length > 0) && (
 									<button form="group" className="primary">
 										{t("common.invite")}
 									</button>
@@ -425,22 +426,43 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 									placeholder={t("group.namePlaceholder")}
 								/>
 							)}
-							{availableFriends.length > 0 ? (
+							{availableFriends.length > 0 || availableAgents.length > 0 ? (
 								<>
-									{!groupChat && <h3>{t("group.inviteFriends")}</h3>}
-									<div className="list">
-										{availableFriends.map((f) => (
-											<label className="row" key={f.friendship_id}>
-												<Avatar
-													size={32}
-													src={f.user.avatar_url}
-													name={f.user.display_name || f.user.email || ""}
-												/>
-												<strong>{f.user.display_name || f.user.email}</strong>
-												<input type="checkbox" name="members" value={f.user.user_id} />
-											</label>
-										))}
-									</div>
+									{availableFriends.length > 0 && (
+										<>
+											{!groupChat && <h3>{t("group.inviteFriends")}</h3>}
+											<div className="list">
+												{availableFriends.map((f) => (
+													<label className="row" key={f.friendship_id}>
+														<Avatar
+															size={32}
+															src={f.user.avatar_url}
+															name={f.user.display_name || f.user.email || ""}
+														/>
+														<strong>{f.user.display_name || f.user.email}</strong>
+														<input type="checkbox" name="members" value={f.user.user_id} />
+													</label>
+												))}
+											</div>
+										</>
+									)}
+									{availableAgents.length > 0 && (
+										<>
+											<h3>{t("agents.sectionTitle")}</h3>
+											<div className="list">
+												{availableAgents.map((a) => (
+													<label className="row" key={a.agent_id}>
+														<Avatar size={32} src={a.avatar_url} name={a.name} kind="agent" />
+														<strong>
+															{a.name}
+															<span className="agentBadge">AI</span>
+														</strong>
+														<input type="checkbox" name="members" value={a.agent_id} />
+													</label>
+												))}
+											</div>
+										</>
+									)}
 								</>
 							) : (
 								groupChat && <p className="empty">{t("group.noAvailableFriends")}</p>

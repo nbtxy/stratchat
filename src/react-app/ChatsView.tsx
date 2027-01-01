@@ -59,6 +59,7 @@ function ChatMessage({
 	pickDraw,
 	votePoll,
 	openSecretRoom,
+	observerReadOnly,
 	onMentionSender,
 	setReply,
 }: {
@@ -70,6 +71,7 @@ function ChatMessage({
 	pickDraw: WorkspaceModel["chats"]["pickDraw"];
 	votePoll: WorkspaceModel["chats"]["votePoll"];
 	openSecretRoom: (room: SecretRoomCardView) => void;
+	observerReadOnly?: boolean;
 	onMentionSender?: (displayName: string) => void;
 	setReply: (m: Message) => void;
 }) {
@@ -96,15 +98,32 @@ function ChatMessage({
 			<div className="messageBody">
 				{groupLabel && (
 					<div className="sender">
-						<strong>{label}</strong>
+						<strong>
+							{label}
+							{m.sender_type === "agent" && <span className="agentBadge">AI</span>}
+						</strong>
 						<time>{m.seq ? chatTime(m.created_at) : t("chat.sending")}</time>
 					</div>
 				)}
 				{typeof meta.quote === "string" && <div className="quote">{meta.quote}</div>}
 				{m.type === "draw" ? (
-					<DrawCard message={m} activeConv={activeConv} user={user} run={run} pickDraw={pickDraw} />
+					<DrawCard
+						message={m}
+						activeConv={activeConv}
+						user={user}
+						run={run}
+						pickDraw={pickDraw}
+						observerReadOnly={observerReadOnly}
+					/>
 				) : m.type === "poll" ? (
-					<PollCard message={m} activeConv={activeConv} user={user} run={run} votePoll={votePoll} />
+					<PollCard
+						message={m}
+						activeConv={activeConv}
+						user={user}
+						run={run}
+						votePoll={votePoll}
+						observerReadOnly={observerReadOnly}
+					/>
 				) : m.type === "secret_room" ? (
 					<SecretRoomCard message={m} onOpen={openSecretRoom} />
 				) : m.type === "media" && typeof meta.key === "string" ? (
@@ -181,6 +200,9 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 		createSecretRoom,
 		loadSecretRoomMessages,
 		sendSecretRoomMessage,
+		activeHost,
+		endHostSession,
+		setHostObserver,
 	} = model;
 	const picker = useRef<HTMLInputElement>(null);
 	const composer = useRef<HTMLTextAreaElement>(null);
@@ -431,6 +453,43 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 								</button>
 							</Menu>
 						</header>
+						{activeHost && (() => {
+							const observers = activeHost.observer_user_ids ?? [];
+							const players = activeHost.player_user_ids ?? [];
+							const eliminated = activeHost.eliminated_user_ids ?? [];
+							const isObs = observers.includes(user.user_id);
+							const isLivingPlayer =
+								players.includes(user.user_id) && !eliminated.includes(user.user_id);
+							const canObserve = !isObs && !isLivingPlayer;
+							return (
+								<div className="hostBanner">
+									<span className="hostBannerText">
+										🎙️ {t("host.activeBanner", `${activeHost.agent_name} · ${activeHost.goal}`)}
+										{observers.length > 0 ? ` · 围观 ${observers.length} 人` : ""}
+									</span>
+									<div style={{ display: "flex", gap: 6, alignItems: "center", flexShrink: 0 }}>
+										{isObs ? (
+											<span className="drawBadge public">👁️ 上帝视角中</span>
+										) : canObserve ? (
+											<button
+												type="button"
+												className="drawAddBtn"
+												onClick={() => run(() => setHostObserver(true))}
+											>
+												👁️ 上帝视角
+											</button>
+										) : null}
+										<button
+											type="button"
+											className="hostEndBtn"
+											onClick={() => run(() => endHostSession())}
+										>
+											{t("host.end")}
+										</button>
+									</div>
+								</div>
+							);
+						})()}
 						<div className="messages" role="log" ref={log} aria-label={t("chat.messagesAria")}
 							onScroll={({ currentTarget: el }) => {
 								if (anchor.current) position.current = anchor.current.getBoundingClientRect().top;
@@ -453,6 +512,9 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 										pickDraw={pickDraw}
 										votePoll={votePoll}
 										openSecretRoom={(room) => setActiveSecretRoom(room)}
+										observerReadOnly={Boolean(
+											activeHost?.observer_user_ids?.includes(user.user_id),
+										)}
 										onMentionSender={activeConv.type === "group" ? quickMentionMember : undefined}
 										setReply={(message) => {
 											setReply(message);
@@ -487,7 +549,10 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 													size={26}
 												/>
 											)}
-											<span>{target.displayName}</span>
+											<span>
+												{target.displayName}
+												{target.principalType === "agent" && <span className="agentBadge">AI</span>}
+											</span>
 										</button>
 									))}
 								</div>

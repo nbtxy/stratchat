@@ -10,6 +10,8 @@ import { t, useLanguage, locale, failure } from "./i18n";
 import { apiFetch, RateLimitError, loadSession, saveSession } from "./api";
 import {
 	chatTitle,
+	type AgentSummary,
+	type HostSessionView,
 	type User,
 	type Conversation,
 	type FriendItem,
@@ -57,6 +59,7 @@ export function useAppViewModel() {
 	const [conversations, setConversations] = useState<Conversation[]>([]);
 	const [messages, setMessages] = useState<Message[]>([]);
 	const [secretRoomMessages, setSecretRoomMessages] = useState<Record<string, SecretRoomMessage[]>>({});
+	const [hostSessions, setHostSessions] = useState<Record<string, HostSessionView | null>>({});
 	const [drafts, setDrafts] = useState<Record<string, string>>({});
 	const draft = activeConvId ? drafts[activeConvId] || "" : "";
 	const setDraft = (value: string) => {
@@ -81,6 +84,7 @@ export function useAppViewModel() {
 
 	const [friends, setFriends] = useState<FriendItem[]>([]);
 	const [incomingFriends, setIncomingFriends] = useState<FriendItem[]>([]);
+	const [agents, setAgents] = useState<AgentSummary[]>([]);
 
 	const [search, setSearch] = useState("");
 
@@ -129,9 +133,13 @@ export function useAppViewModel() {
 		setOutgoing(data.outgoing);
 		setIncomingFriends(data.incoming);
 	}, []);
+	const refreshAgents = useCallback(async () => {
+		const data = await apiFetch<{ agents: AgentSummary[] }>("/api/v1/agents");
+		setAgents(data.agents);
+	}, []);
 	const refreshWorkspace = useCallback(async () => {
-		await Promise.all([refreshChats(), refreshFriends()]);
-	}, [refreshChats, refreshFriends]);
+		await Promise.all([refreshChats(), refreshFriends(), refreshAgents()]);
+	}, [refreshChats, refreshFriends, refreshAgents]);
 
 	useEffect(() => {
 		if (!loadSession()) return setLoading(false);
@@ -189,10 +197,17 @@ export function useAppViewModel() {
 			let query = historyQuery(since, latest, before);
 			if (!query) return markRead(id, since);
 			for (;;) {
-				const page = await apiFetch<{ messages: Message[]; latest_seq: number }>(
+				const page = await apiFetch<{
+					messages: Message[];
+					latest_seq: number;
+					host?: HostSessionView | null;
+				}>(
 					`/api/v1/conversations/${id}/messages?${query}`,
 				);
 				if (active.current !== id) return;
+				if (page.host !== undefined) {
+					setHostSessions((prev) => ({ ...prev, [id]: page.host ?? null }));
+				}
 				const latestPage = query.startsWith("before_seq=latest");
 				cache?.put(id, page.messages, latestPage);
 				setMessages(prev => mergeMessages(prev.filter(m => m.conversation_id === id &&
@@ -248,6 +263,7 @@ export function useAppViewModel() {
 	};
 	const sync = () => {
 		void refreshFriends().catch(report);
+		void refreshAgents().catch(report);
 		void refreshChats().then(rows => {
 			const chat = rows.find(c => c.conversation_id === active.current);
 			if (chat && !chat.is_hidden && chat.latest_seq > cursor.current)
@@ -271,6 +287,11 @@ export function useAppViewModel() {
 			if (event === "message.created") return receive(payload as Message);
 			if (event === "message.updated") return updateMessage(payload as Message);
 			if (event === "secret_room.message") return appendSecretRoomMessage(payload as SecretRoomMessage);
+			if (event === "host.updated") {
+				const p = payload as { conversation_id: string; host: HostSessionView | null };
+				setHostSessions((prev) => ({ ...prev, [p.conversation_id]: p.host ?? null }));
+				return;
+			}
 			if (event === "conversation.read") {
 				const { conversation_id, last_read_seq } = payload as { conversation_id: string; last_read_seq: number };
 				setConversations(prev => applyRead(prev, conversation_id, last_read_seq));
@@ -536,6 +557,24 @@ export function useAppViewModel() {
 		if (res.card_message) updateMessage(res.card_message);
 	}
 
+	async function endHostSession() {
+		if (!activeConvId || !user) return;
+		await apiFetch(`/api/v1/conversations/${activeConvId}/host/end`, { method: "POST" });
+		setHostSessions((prev) => ({ ...prev, [activeConvId]: null }));
+	}
+
+	async function setHostObserver(enabled: boolean) {
+		if (!activeConvId || !user) return;
+		const res = await apiFetch<{ host: HostSessionView | null; updated_messages?: Message[] }>(
+			`/api/v1/conversations/${activeConvId}/host/observer`,
+			{ body: { enabled } },
+		);
+		setHostSessions((prev) => ({ ...prev, [activeConvId]: res.host ?? null }));
+		if (Array.isArray(res.updated_messages)) {
+			for (const msg of res.updated_messages) updateMessage(msg);
+		}
+	}
+
 	const contacts = useFriendsViewModel(friendInvite, run, refreshWorkspace);
 	if (loading) return { page: "loading" } as const;
 	if (!user)
@@ -697,6 +736,39 @@ export function useAppViewModel() {
 	const availableFriends = friends.filter(
 		(f) => !groupChat?.members.some((m) => m.principal_id === f.user.user_id),
 	);
+	const availableAgents = agents.filter(
+		(a) => !groupChat?.members.some((m) => m.principal_id === a.agent_id),
+	);
+	const createAgent = async (agentName: string, description?: string) => {
+		await apiFetch("/api/v1/agents", {
+			body: { name: agentName.trim(), ...(description?.trim() ? { description: description.trim() } : {}) },
+		});
+		await refreshAgents();
+	};
+	const deleteAgent = (agentId: string) =>
+		run(async () => {
+			await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: "DELETE" });
+			await Promise.all([refreshAgents(), refreshChats()]);
+		});
+	const startAgentChat = (agentId: string) => {
+		const existing = conversations.find(
+			(c) => c.type === "dm_agent" && c.members.some((m) => m.principal_id === agentId),
+		);
+		if (existing) {
+			setSearch("");
+			selectChat(existing.conversation_id);
+			return;
+		}
+		run(async () => {
+			const dm = await apiFetch<{ conversation_id: string }>(
+				`/api/v1/agents/${encodeURIComponent(agentId)}/dm`,
+				{ method: "POST" },
+			);
+			await refreshChats();
+			setSearch("");
+			selectChat(dm.conversation_id);
+		});
+	};
 	const removableMembers = isGroupOwner
 		? (groupChat?.members.filter((m) => m.principal_id !== user.user_id) ?? [])
 		: [];
@@ -806,6 +878,7 @@ export function useAppViewModel() {
 		copyGroupInviteLink,
 		groupInviteCopied,
 		availableFriends,
+		availableAgents,
 		submitGroup,
 		chats: {
 			route,
@@ -841,8 +914,22 @@ export function useAppViewModel() {
 			createSecretRoom,
 			loadSecretRoomMessages,
 			sendSecretRoomMessage,
+			activeHost: activeConvId ? (hostSessions[activeConvId] ?? null) : null,
+			endHostSession,
+			setHostObserver,
 		},
-		contacts: { ...contacts, startChat, friends, incomingFriends, outgoing },
+		contacts: {
+			...contacts,
+			startChat,
+			friends,
+			incomingFriends,
+			outgoing,
+			agents,
+			createAgent,
+			deleteAgent,
+			startAgentChat,
+			run,
+		},
 		settings: {
 			name,
 			user,

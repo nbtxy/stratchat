@@ -2,7 +2,7 @@ import { ApiError, validateBody } from "../lib/errors";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
-import { conversationMembers, conversations, friendships, users } from "../db/schema";
+import { agents, conversationMembers, conversations, friendships, users } from "../db/schema";
 import type { AppEnv } from "../env";
 import { getAuth, requireUser } from "../lib/auth";
 import { makePairKey, prefixedId } from "../lib/crypto";
@@ -120,6 +120,7 @@ conversationRoutes.get("/", async (c) => {
 			.select({
 				conversationId: conversationMembers.conversationId,
 				principal_id: users.userId,
+				principal_type: users.principalType,
 				role: conversationMembers.role,
 				display_name: users.displayName,
 				avatar_url: users.avatarUrl,
@@ -140,9 +141,10 @@ conversationRoutes.get("/", async (c) => {
 		const readFloor = Math.max(lastRead, hidden ?? -1);
 		const unreadCount =
 			conv.lastSenderId === auth.userId ? 0 : Math.max(0, conv.latestSeq - readFloor);
+		const effectiveType = conv.dmKey?.startsWith("dm_agent:") ? "dm_agent" : conv.type;
 		return {
 			conversation_id: conv.conversationId,
-			type: conv.type,
+			type: effectiveType,
 			title: conv.title,
 			latest_seq: conv.latestSeq,
 			is_hidden: (hidden ?? -1) >= conv.latestSeq,
@@ -157,7 +159,7 @@ conversationRoutes.get("/", async (c) => {
 			last_read_seq: lastRead,
 			members: (byChat.get(conv.conversationId) ?? []).map(({ conversationId, ...member }) => ({
 				...member,
-				principal_type: "user",
+				principal_type: member.principal_type || "user",
 			})),
 		};
 	});
@@ -201,6 +203,44 @@ conversationRoutes.post("/dm", validateBody(createDmSchema), async (c) => {
 		throw new ApiError(400, "self_dm");
 	}
 	const db = c.get("db");
+
+	// Support 1v1 DM with user's own created Agent transparently
+	const ownedAgent = await db
+		.select({ agentId: agents.agentId })
+		.from(agents)
+		.where(and(eq(agents.agentId, peer_user_id), eq(agents.ownerUserId, auth.userId)))
+		.get();
+	if (ownedAgent) {
+		const dmKey = `dm_agent:${auth.userId}:${peer_user_id}`;
+		const findAgentDM = () => db.select().from(conversations).where(eq(conversations.dmKey, dmKey)).get();
+		const current = await findAgentDM();
+		if (current) {
+			return c.json({ conversation_id: current.conversationId, type: "dm_agent", created: false });
+		}
+		const conversationId = prefixedId("cnv");
+		const now = Date.now();
+		try {
+			await db.batch([
+				db.insert(conversations).values({
+					conversationId,
+					type: "dm_human",
+					dmKey,
+					createdBy: auth.userId,
+					createdAt: now,
+					updatedAt: now,
+				}),
+				db.insert(conversationMembers).values([
+					{ conversationId, userId: auth.userId, role: "owner", joinedAt: now },
+					{ conversationId, userId: peer_user_id, role: "member", joinedAt: now },
+				]),
+			]);
+		} catch (error) {
+			const existing = await findAgentDM();
+			if (!existing) throw error;
+			return c.json({ conversation_id: existing.conversationId, type: "dm_agent", created: false });
+		}
+		return c.json({ conversation_id: conversationId, type: "dm_agent", created: true }, 201);
+	}
 
 	// Enforce friendship for human-to-human DM
 	const pairKey = makePairKey(auth.userId, peer_user_id);
@@ -274,6 +314,19 @@ conversationRoutes.post("/groups", validateBody(createGroupSchema), async (c) =>
 		.bind(ids)
 		.first<number>("n");
 	if (known !== uniqueOthers.length + 1) throw new ApiError(400, "user_missing");
+	if (uniqueOthers.length > 0) {
+		const foreignAgent = await c.env.DB.prepare(
+			`SELECT u.user_id FROM users u
+			 LEFT JOIN agents a ON a.agent_id = u.user_id
+			 WHERE u.user_id IN (SELECT value FROM json_each(?))
+			   AND u.principal_type = 'agent'
+			   AND COALESCE(a.owner_user_id, '') <> ?
+			 LIMIT 1`,
+		)
+			.bind(JSON.stringify(uniqueOthers), auth.userId)
+			.first();
+		if (foreignAgent) throw new ApiError(403, "forbidden");
+	}
 	await c.env.DB.batch([
 		c.env.DB.prepare(
 			"INSERT INTO conversations (conversation_id, type, title, created_by, created_at, updated_at) VALUES (?, 'group', ?, ?, ?, ?)",
@@ -323,6 +376,17 @@ conversationRoutes.post("/:conversationId/members", validateBody(addMembersSchem
 	const ids = [...new Set(member_user_ids)];
 	const known = await db.select({ id: users.userId }).from(users).where(inArray(users.userId, ids));
 	if (known.length !== ids.length) throw new ApiError(400, "user_missing");
+	const foreignAgent = await c.env.DB.prepare(
+		`SELECT u.user_id FROM users u
+		 LEFT JOIN agents a ON a.agent_id = u.user_id
+		 WHERE u.user_id IN (SELECT value FROM json_each(?))
+		   AND u.principal_type = 'agent'
+		   AND COALESCE(a.owner_user_id, '') <> ?
+		 LIMIT 1`,
+	)
+		.bind(JSON.stringify(ids), auth.userId)
+		.first();
+	if (foreignAgent) throw new ApiError(403, "forbidden");
 	const result = await c.env.DB.prepare(
 		`WITH additions AS (
 		SELECT value FROM json_each(?) EXCEPT SELECT user_id FROM conversation_members WHERE conversation_id=?
@@ -677,6 +741,50 @@ conversationRoutes.get("/:conversationId/messages", async (c) => {
 		auth.userId,
 	);
 	return c.json({ conversation_id: conversationId, ...res });
+});
+
+conversationRoutes.get("/:conversationId/host", async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const db = c.get("db");
+	await assertMember(db, conversationId, auth.userId);
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	const res = await stub.getHostSession(conversationId);
+	return c.json({ conversation_id: conversationId, ...res });
+});
+
+conversationRoutes.post("/:conversationId/host/end", async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const db = c.get("db");
+	await assertMember(db, conversationId, auth.userId);
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	const res = await stub.endHostSession(conversationId);
+	return c.json({ conversation_id: conversationId, ...res });
+});
+
+const hostObserverSchema = z.object({
+	enabled: z.boolean(),
+});
+
+conversationRoutes.post("/:conversationId/host/observer", validateBody(hostObserverSchema), async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const { enabled } = c.req.valid("json");
+	const db = c.get("db");
+	await assertMember(db, conversationId, auth.userId);
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	try {
+		const res = await stub.setHostObserver(conversationId, auth.userId, enabled);
+		return c.json({ conversation_id: conversationId, ...res });
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : "";
+		if (msg === "forbidden") throw new ApiError(403, "forbidden");
+		throw new ApiError(400, "invalid_request");
+	}
 });
 
 conversationRoutes.post("/:conversationId/messages", validateBody(sendMessageSchema), async (c) => {

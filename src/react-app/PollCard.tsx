@@ -18,12 +18,14 @@ export function PollCard({
 	user,
 	run,
 	votePoll,
+	observerReadOnly,
 }: {
 	message: Message;
 	activeConv: Conversation;
 	user: User;
 	run: (action: () => Promise<unknown>) => void;
 	votePoll: (pollId: string, optionIndex: number) => Promise<void>;
+	observerReadOnly?: boolean;
 }) {
 	const poll = pollOf(message);
 	const [votingIndex, setVotingIndex] = useState<number | null>(null);
@@ -43,7 +45,7 @@ export function PollCard({
 	const hasVoted = poll.my_option_index !== null;
 
 	const onVote = (optionIndex: number) => {
-		if (hasVoted || votingIndex !== null) return;
+		if (observerReadOnly || hasVoted || votingIndex !== null) return;
 		setVotingIndex(optionIndex);
 		run(async () => {
 			try {
@@ -76,7 +78,11 @@ export function PollCard({
 							: poll.title}
 					</strong>
 					<div className="drawMeta">
-						<span>{t("poll.totalVotes", String(poll.total_votes))}</span>
+						<span>
+							{poll.expected_voters
+								? `已投 ${poll.total_votes} / ${poll.expected_voters} 票`
+								: t("poll.totalVotes", String(poll.total_votes))}
+						</span>
 						<span className={"drawBadge" + (poll.is_anonymous ? " private" : " public")}>
 							{poll.is_anonymous ? t("poll.anonymousBadge") : t("poll.realNameBadge")}
 						</span>
@@ -86,7 +92,11 @@ export function PollCard({
 
 			<div className="pollOptions">
 				{poll.options.map((opt) => {
-					const pct = poll.total_votes > 0 ? Math.round((opt.count / poll.total_votes) * 100) : 0;
+					const hideResults = Boolean(poll.counts_hidden);
+					const pct =
+						!hideResults && poll.total_votes > 0
+							? Math.round((opt.count / poll.total_votes) * 100)
+							: 0;
 					const selected = poll.my_option_index === opt.index;
 					const busy = votingIndex === opt.index;
 					return (
@@ -94,7 +104,7 @@ export function PollCard({
 							key={opt.index}
 							type="button"
 							className={"pollOption" + (selected ? " selected" : "")}
-							disabled={hasVoted || votingIndex !== null}
+							disabled={hasVoted || Boolean(observerReadOnly) || votingIndex !== null}
 							onClick={() => onVote(opt.index)}
 						>
 							<span className="pollBar" style={{ width: `${pct}%` }} aria-hidden="true" />
@@ -103,9 +113,11 @@ export function PollCard({
 									{selected && <span className="pollCheck">✓</span>}
 									{opt.label}
 								</span>
-								<span className="pollOptionCount">
-									{busy ? "…" : `${opt.count} (${pct}%)`}
-								</span>
+								{(busy || !hideResults) && (
+									<span className="pollOptionCount">
+										{busy ? "…" : `${opt.count} (${pct}%)`}
+									</span>
+								)}
 							</span>
 							{!poll.is_anonymous && opt.voters && opt.voters.length > 0 && (
 								<span className="pollVoters">
@@ -118,11 +130,15 @@ export function PollCard({
 			</div>
 
 			<div className="drawPrivateNote">
-				{hasVoted
-					? t("poll.votedHint")
-					: poll.is_anonymous
-						? t("poll.anonymousHint")
-						: t("poll.realNameHint")}
+				{poll.counts_hidden
+					? hasVoted
+						? "已投票 · 全员投完后统一开票"
+						: "匿名投票 · 全员投完后统一开票"
+					: hasVoted
+						? t("poll.votedHint")
+						: poll.is_anonymous
+							? t("poll.anonymousHint")
+							: t("poll.realNameHint")}
 			</div>
 		</div>
 	);

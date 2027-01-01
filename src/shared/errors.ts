@@ -30,6 +30,8 @@ export const errors = {
 	invalid_poll_option: "error.invalid_poll_option",
 	secret_room_not_found: "error.secret_room_not_found",
 	secret_room_expired: "error.secret_room_expired",
+	agent_not_found: "error.agent_not_found",
+	agent_limit_reached: "error.agent_limit_reached",
 	internal_error: "error.internal_error",
 	network_error: "error.network_error",
 	operation_failed: "error.operation_failed",

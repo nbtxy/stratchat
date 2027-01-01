@@ -27,6 +27,11 @@ export interface Env {
 	IOS_BUNDLE_ID?: string;
 	MAC_BUNDLE_ID?: string;
 	FEEDBACK_GROUP_ID?: string;
+	AGENT_API_BASE_URL?: string;
+	AGENT_API_KEY?: string;
+	AGENT_MODEL?: string;
+	AGENT_PRO_MODEL?: string;
+	AGENT_FLASH_MODEL?: string;
 }
 
 export interface AuthContext {

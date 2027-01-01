@@ -17,12 +17,14 @@ export function DrawCard({
 	user,
 	run,
 	pickDraw,
+	observerReadOnly,
 }: {
 	message: Message;
 	activeConv: Conversation;
 	user: User;
 	run: (action: () => Promise<unknown>) => void;
 	pickDraw: (drawId: string) => Promise<void>;
+	observerReadOnly?: boolean;
 }) {
 	const draw = drawOf(message);
 	const [picking, setPicking] = useState(false);
@@ -41,7 +43,7 @@ export function DrawCard({
 	};
 
 	const onPick = () => {
-		if (picking || draw.my_result || draw.status === "closed") return;
+		if (observerReadOnly || picking || draw.my_result || draw.status === "closed") return;
 		setPicking(true);
 		run(async () => {
 			try {
@@ -88,6 +90,8 @@ export function DrawCard({
 						<span className="drawMyResultLabel">{t("draw.yourResult")}</span>
 						<strong>{draw.my_result.label}</strong>
 					</div>
+				) : observerReadOnly ? (
+					<div className="drawClosed">👁️ 上帝视角围观中</div>
 				) : draw.status === "open" ? (
 					<button type="button" className="primary drawPickBtn" disabled={picking} onClick={onPick}>
 						{picking ? t("draw.picking") : t("draw.pickNow")}

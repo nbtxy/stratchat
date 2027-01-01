@@ -5,8 +5,25 @@ export const users = sqliteTable("users", {
 	email: text("email").notNull().unique(),
 	displayName: text("display_name"),
 	avatarUrl: text("avatar_url"),
+	principalType: text("principal_type").notNull().default("user"), // user | agent
 	createdAt: integer("created_at").notNull(),
 	lastLoginAt: integer("last_login_at").notNull(),
+});
+
+export const agents = sqliteTable("agents", {
+	agentId: text("agent_id")
+		.primaryKey()
+		.references(() => users.userId, { onDelete: "cascade" }),
+	ownerUserId: text("owner_user_id")
+		.notNull()
+		.references(() => users.userId, { onDelete: "cascade" }),
+	name: text("name").notNull(),
+	avatarUrl: text("avatar_url"),
+	description: text("description"),
+	personaKey: text("persona_key").notNull(),
+	systemPrompt: text("system_prompt").notNull(),
+	createdAt: integer("created_at").notNull(),
+	updatedAt: integer("updated_at").notNull(),
 });
 
 export const inboxPresence = sqliteTable("inbox_presence", {

@@ -76,10 +76,14 @@ export function SecretRoomCard({
 				<div className="drawAction">
 					<button
 						type="button"
-						className={expired ? "drawAddBtn secretRoomViewBtn" : "primary drawPickBtn"}
+						className={expired || room.read_only ? "drawAddBtn secretRoomViewBtn" : "primary drawPickBtn"}
 						onClick={() => onOpen(room)}
 					>
-						{expired ? t("secretRoom.viewHistory") : t("secretRoom.enter")}
+						{room.read_only
+							? "👁️ 上帝视角围观"
+							: expired
+								? t("secretRoom.viewHistory")
+								: t("secretRoom.enter")}
 					</button>
 				</div>
 			) : (
@@ -288,7 +292,9 @@ export function SecretRoomModal({
 			close={close}
 			wide
 			footer={
-				expired ? (
+				room.read_only ? (
+					<div className="secretRoomExpiredBar">👁️ 上帝视角观察者模式 · 仅可围观不可发言</div>
+				) : expired ? (
 					<div className="secretRoomExpiredBar">{t("secretRoom.expiredNotice")}</div>
 				) : (
 					<div className="secretRoomComposer">

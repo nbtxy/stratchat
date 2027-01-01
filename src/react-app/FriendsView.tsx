@@ -1,6 +1,7 @@
+import { useState } from "react";
 import { t } from "./i18n";
 import type { WorkspaceModel } from "./useAppViewModel";
-import { Avatar, Icon } from "./WorkspaceUI";
+import { Avatar, Icon, Sheet } from "./WorkspaceUI";
 
 export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 	const {
@@ -8,6 +9,11 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 		friends,
 		incomingFriends,
 		outgoing,
+		agents,
+		createAgent,
+		deleteAgent,
+		startAgentChat,
+		run,
 		friendEmail,
 		changeEmail,
 		found,
@@ -15,6 +21,24 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 		inviteFriend,
 		decide,
 	} = model;
+	const [creatingAgent, setCreatingAgent] = useState(false);
+	const [agentName, setAgentName] = useState("");
+	const [agentDesc, setAgentDesc] = useState("");
+	const [savingAgent, setSavingAgent] = useState(false);
+
+	const submitAgent = async (e: React.FormEvent) => {
+		e.preventDefault();
+		if (!agentName.trim() || savingAgent) return;
+		setSavingAgent(true);
+		try {
+			await createAgent(agentName.trim(), agentDesc.trim() || undefined);
+			setAgentName("");
+			setAgentDesc("");
+			setCreatingAgent(false);
+		} finally {
+			setSavingAgent(false);
+		}
+	};
 	return (
 		<>
 			<h3>{t("friends.add")}</h3>
@@ -80,6 +104,99 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 						))}
 					</div>
 				</>
+			)}
+			<div className="sectionHeaderRow">
+				<h3>{t("agents.countHeader", agents.length)}</h3>
+				<button type="button" className="drawAddBtn" onClick={() => setCreatingAgent(true)}>
+					<Icon name="add" size={14} />
+					{t("agents.create")}
+				</button>
+			</div>
+			<div className="list">
+				{!agents.length && <p className="empty">{t("agents.empty")}</p>}
+				{agents.map((a) => (
+					<div className="row" key={a.agent_id}>
+						<button
+							type="button"
+							className="agentRowMain"
+							onClick={() => startAgentChat(a.agent_id)}
+						>
+							<Avatar src={a.avatar_url} name={a.name} kind="agent" size={38} />
+							<span className="identity">
+								<strong>
+									{a.name}
+									<span className="agentBadge">{a.is_builtin ? "官方" : "AI"}</span>
+								</strong>
+								<small>{a.description || t("agents.defaultDesc")}</small>
+							</span>
+						</button>
+						{!a.is_builtin && (
+							<button
+								type="button"
+								className="icon"
+								aria-label={t("agents.delete")}
+								title={t("agents.delete")}
+								onClick={() => deleteAgent(a.agent_id)}
+							>
+								<Icon name="trash" size={16} />
+							</button>
+						)}
+					</div>
+				))}
+			</div>
+			{creatingAgent && (
+				<Sheet
+					title={t("agents.createTitle")}
+					busy={savingAgent}
+					close={() => setCreatingAgent(false)}
+					footer={
+						<>
+							<button type="button" disabled={savingAgent} onClick={() => setCreatingAgent(false)}>
+								{t("common.cancel")}
+							</button>
+							<button
+								type="submit"
+								form="create-agent-form"
+								className="primary"
+								disabled={!agentName.trim() || savingAgent}
+							>
+								{savingAgent ? t("common.saving") : t("common.create")}
+							</button>
+						</>
+					}
+				>
+					<form
+						id="create-agent-form"
+						className="drawForm"
+						onSubmit={(e) => {
+							e.preventDefault();
+							run(() => submitAgent(e));
+						}}
+					>
+						<label>
+							<span>{t("agents.nameLabel")}</span>
+							<input
+								type="text"
+								maxLength={32}
+								placeholder={t("agents.namePlaceholder")}
+								value={agentName}
+								onChange={(e) => setAgentName(e.target.value)}
+								autoFocus
+							/>
+						</label>
+						<label>
+							<span>{t("agents.descLabel")}</span>
+							<input
+								type="text"
+								maxLength={160}
+								placeholder={t("agents.descPlaceholder")}
+								value={agentDesc}
+								onChange={(e) => setAgentDesc(e.target.value)}
+							/>
+						</label>
+						<p className="drawEmpty">{t("agents.personaHint")}</p>
+					</form>
+				</Sheet>
 			)}
 			<h3>{t("friends.countHeader", friends.length)}</h3>
 			<div className="list">
