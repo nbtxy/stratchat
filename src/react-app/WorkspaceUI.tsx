@@ -58,7 +58,7 @@ export function Avatar({
 	size?: number;
 }) {
 	const [failed, setFailed] = useState<string>();
-	if (src && src !== failed && kind !== "group")
+	if (src && src !== failed)
 		return (
 			<img src={src} alt="" className="avatar" width={size} height={size} onError={() => setFailed(src)} />
 		);

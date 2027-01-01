@@ -11,6 +11,7 @@ import {
 	OFFICIAL_DEALER_SYSTEM_PROMPT,
 } from "../lib/dealerSkills";
 import { getAuth, requireUser } from "../lib/auth";
+import { avatarDataPrefix, deleteAvatar, storeAvatar } from "../lib/avatar";
 import { prefixedId } from "../lib/crypto";
 import { ApiError, validateBody } from "../lib/errors";
 import { notifyOnlineMembers, notifyProfileUpdated } from "../lib/inbox";
@@ -29,6 +30,7 @@ const createAgentSchema = z.object({
 const updateAgentSchema = z.object({
 	name: z.string().trim().min(1).max(32).optional(),
 	description: z.string().trim().max(160).nullable().optional(),
+	avatar_url: z.string().max(180000).startsWith(avatarDataPrefix).nullable().optional(),
 });
 
 function toAgentSummary(row: typeof agents.$inferSelect) {
@@ -183,28 +185,48 @@ agentRoutes.patch("/:agentId", validateBody(updateAgentSchema), async (c) => {
 	const nextName = body.name ?? existing.name;
 	const nextDesc =
 		body.description === undefined ? existing.description : body.description?.trim() || null;
+	const changingAvatar = body.avatar_url !== undefined;
+	const storedAvatar = body.avatar_url ? await storeAvatar(c.env, body.avatar_url) : body.avatar_url;
+	const nextAvatarUrl = changingAvatar ? (storedAvatar ?? null) : existing.avatarUrl;
 	const now = Date.now();
 
-	await db.batch([
-		db
-			.update(agents)
-			.set({ name: nextName, description: nextDesc, updatedAt: now })
-			.where(eq(agents.agentId, agentId)),
-		db.update(users).set({ displayName: nextName }).where(eq(users.userId, agentId)),
-	]);
+	try {
+		await db.batch([
+			db
+				.update(agents)
+				.set({
+					name: nextName,
+					description: nextDesc,
+					...(changingAvatar ? { avatarUrl: nextAvatarUrl } : {}),
+					updatedAt: now,
+				})
+				.where(eq(agents.agentId, agentId)),
+			db
+				.update(users)
+				.set({
+					displayName: nextName,
+					...(changingAvatar ? { avatarUrl: nextAvatarUrl } : {}),
+				})
+				.where(eq(users.userId, agentId)),
+		]);
+	} catch (error) {
+		c.executionCtx.waitUntil(deleteAvatar(c.env, storedAvatar));
+		throw error;
+	}
+	if (changingAvatar && existing.avatarUrl) {
+		c.executionCtx.waitUntil(deleteAvatar(c.env, existing.avatarUrl));
+	}
 
 	c.executionCtx.waitUntil(notifyProfileUpdated(c.env, agentId).catch(() => {}));
 
 	return c.json({
-		agent: {
-			agent_id: agentId,
-			owner_user_id: existing.ownerUserId,
+		agent: toAgentSummary({
+			...existing,
 			name: nextName,
-			avatar_url: existing.avatarUrl,
 			description: nextDesc,
-			created_at: existing.createdAt,
-			updated_at: now,
-		},
+			avatarUrl: nextAvatarUrl,
+			updatedAt: now,
+		}),
 	});
 });
 

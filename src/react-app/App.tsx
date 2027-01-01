@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { AvatarCrop } from "./AvatarCrop";
 import { t } from "./i18n";
 import { chatTitle } from "./models";
 import { useAppViewModel } from "./useAppViewModel";
@@ -11,6 +12,8 @@ import "./workspace.css";
 export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 	const model = useAppViewModel();
 	const [groupStep, setGroupStep] = useState<"info" | "invite" | "rename" | "remove">("info");
+	const [groupAvatarSource, setGroupAvatarSource] = useState<ImageBitmap>();
+	const groupAvatarPicker = useRef<HTMLInputElement>(null);
 	const groupOpen = model.page === "workspace" ? model.group : null;
 	const groupConvId = model.page === "workspace" ? model.groupChat?.conversation_id : undefined;
 	useEffect(() => setGroupStep("info"), [groupOpen, groupConvId]);
@@ -130,6 +133,7 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 		isGroupOwner,
 		renamingGroup,
 		renameGroup,
+		updateGroupAvatar,
 		removableMembers,
 		removingMembers,
 		removeGroupMembers,
@@ -148,6 +152,16 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 
 	return (
 		<div className={"workspace" + (activeConv ? " selected" : "")}>
+			{groupAvatarSource && (
+				<AvatarCrop
+					image={groupAvatarSource}
+					finish={(jpeg) => {
+						groupAvatarSource.close();
+						setGroupAvatarSource(undefined);
+						if (jpeg) void updateGroupAvatar(jpeg);
+					}}
+				/>
+			)}
 			{removal && (
 				<Sheet
 					title={t("chat.removeTitle")}
@@ -270,7 +284,14 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 											kind={m.principal_type}
 											size={44}
 										/>
-										<span>{m.display_name || t("chat.memberFallback")}</span>
+										<span>
+											{m.display_name || t("chat.memberFallback")}
+											{m.principal_type === "agent" && (
+												<span className="agentBadge">
+													{m.is_builtin ? t("agents.badgeOfficial") : t("agents.badgeAI")}
+												</span>
+											)}
+										</span>
 									</div>
 								))}
 								<button
@@ -297,6 +318,51 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 								)}
 							</div>
 							<div className="groupSettings">
+								<div className="groupSettingRow">
+									<span style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+										<Avatar
+											src={groupChat.avatar_url}
+											name={groupChat.title || t("chat.defaultTitle")}
+											kind="group"
+											size={36}
+										/>
+										<span>{t("group.avatar")}</span>
+									</span>
+									{isGroupOwner && (
+										<span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+											<input
+												ref={groupAvatarPicker}
+												type="file"
+												hidden
+												accept="image/*"
+												onChange={(e) => {
+													const file = e.target.files?.[0];
+													e.target.value = "";
+													if (!file) return;
+													void createImageBitmap(file)
+														.then((bmp) => setGroupAvatarSource(bmp))
+														.catch(() => setError(t("profile.invalidImage")));
+												}}
+											/>
+											<button
+												type="button"
+												disabled={renamingGroup}
+												onClick={() => groupAvatarPicker.current?.click()}
+											>
+												{t("profile.changeAvatar")}
+											</button>
+											{groupChat.avatar_url && (
+												<button
+													type="button"
+													disabled={renamingGroup}
+													onClick={() => void updateGroupAvatar(null)}
+												>
+													{t("profile.removeAvatar")}
+												</button>
+											)}
+										</span>
+									)}
+								</div>
 								{isGroupOwner ? (
 									<button
 										type="button"
@@ -369,7 +435,14 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 												name={m.display_name || t("chat.memberFallback")}
 												kind={m.principal_type}
 											/>
-											<strong>{m.display_name || t("chat.memberFallback")}</strong>
+											<strong>
+												{m.display_name || t("chat.memberFallback")}
+												{m.principal_type === "agent" && (
+													<span className="agentBadge">
+														{m.is_builtin ? t("agents.badgeOfficial") : t("agents.badgeAI")}
+													</span>
+												)}
+											</strong>
 											<input
 												type="checkbox"
 												name="members"
@@ -455,7 +528,9 @@ export function App({ onBackHome }: { onBackHome?: () => void } = {}) {
 														<Avatar size={32} src={a.avatar_url} name={a.name} kind="agent" />
 														<strong>
 															{a.name}
-															<span className="agentBadge">AI</span>
+															<span className="agentBadge">
+																{a.is_builtin ? t("agents.badgeOfficial") : t("agents.badgeAI")}
+															</span>
 														</strong>
 														<input type="checkbox" name="members" value={a.agent_id} />
 													</label>

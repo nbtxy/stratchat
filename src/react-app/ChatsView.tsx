@@ -76,11 +76,12 @@ function ChatMessage({
 	setReply: (m: Message) => void;
 }) {
 	const mine = m.sender_id === user.user_id;
-	const sender = mine ? user : activeConv.members.find((p) => p.principal_id === m.sender_id);
+	const senderMember = mine ? undefined : activeConv.members.find((p) => p.principal_id === m.sender_id);
+	const sender = mine ? user : senderMember;
 	const label = sender?.display_name || t("chat.memberFallback");
 	const meta = metaOf(m);
-	const groupLabel = !mine && activeConv.type === "group";
-	const canQuickMention = groupLabel && Boolean(sender?.display_name?.trim()) && Boolean(onMentionSender);
+	const groupLabel = !mine && (activeConv.type === "group" || m.sender_type === "agent");
+	const canQuickMention = !mine && activeConv.type === "group" && Boolean(sender?.display_name?.trim()) && Boolean(onMentionSender);
 	return (
 		<div className={"message" + (mine ? " mine" : "")}>
 			{canQuickMention ? (
@@ -100,7 +101,11 @@ function ChatMessage({
 					<div className="sender">
 						<strong>
 							{label}
-							{m.sender_type === "agent" && <span className="agentBadge">AI</span>}
+							{m.sender_type === "agent" && (
+								<span className="agentBadge">
+									{senderMember?.is_builtin ? t("agents.badgeOfficial") : t("agents.badgeAI")}
+								</span>
+							)}
 						</strong>
 						<time>{m.seq ? chatTime(m.created_at) : t("chat.sending")}</time>
 					</div>
@@ -344,6 +349,7 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 				<div className="threads">
 					{results.map((c) => {
 						const label = chatTitle(c, user.user_id);
+						const peer = c.members.find((m) => m.principal_id !== user.user_id);
 						const sender =
 							c.type === "group" && c.members.find((m) => m.principal_id === c.last_sender_id)?.display_name;
 						return (
@@ -360,13 +366,20 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 								}}
 							>
 								<Avatar
-									src={c.members.find((m) => m.principal_id !== user.user_id)?.avatar_url}
+									src={c.type === "group" ? c.avatar_url : peer?.avatar_url}
 									name={label}
 									kind={c.type}
 								/>
 								<span className="identity">
 									<span className="line">
-										<strong>{label}</strong>
+										<strong>
+											{label}
+											{c.type === "dm_agent" && (
+												<span className="agentBadge">
+													{peer?.is_builtin ? t("agents.badgeOfficial") : t("agents.badgeAI")}
+												</span>
+											)}
+										</strong>
 										<time>{chatTime(c.updated_at)}</time>
 									</span>
 									<span className="line">
@@ -429,7 +442,16 @@ export function ChatsView({ model, standalone = false }: { model: WorkspaceModel
 								<Icon name="back" />
 							</button>
 							<div className="identity">
-								<strong>{title}</strong>
+								<strong>
+									{title}
+									{activeConv.type === "dm_agent" && (
+										<span className="agentBadge">
+											{activeConv.members.find((m) => m.principal_id !== user.user_id)?.is_builtin
+												? t("agents.badgeOfficial")
+												: t("agents.badgeAI")}
+										</span>
+									)}
+								</strong>
 								{activeConv.type === "group" && <small>{t("group.memberCount", activeConv.members.length)}</small>}
 							</div>
 							{activeConv.type === "group" && (

@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { AvatarCrop } from "./AvatarCrop";
 import { t } from "./i18n";
+import type { AgentSummary } from "./models";
 import type { WorkspaceModel } from "./useAppViewModel";
 import { Avatar, Icon, Sheet } from "./WorkspaceUI";
 
@@ -11,6 +13,7 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 		outgoing,
 		agents,
 		createAgent,
+		updateAgent,
 		deleteAgent,
 		startAgentChat,
 		run,
@@ -25,6 +28,39 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 	const [agentName, setAgentName] = useState("");
 	const [agentDesc, setAgentDesc] = useState("");
 	const [savingAgent, setSavingAgent] = useState(false);
+
+	const [editingAgent, setEditingAgent] = useState<AgentSummary | null>(null);
+	const [editName, setEditName] = useState("");
+	const [editDesc, setEditDesc] = useState("");
+	const [editAvatar, setEditAvatar] = useState<string | null | undefined>(undefined);
+	const [editAvatarSource, setEditAvatarSource] = useState<ImageBitmap>();
+	const [editAvatarError, setEditAvatarError] = useState("");
+	const [savingEdit, setSavingEdit] = useState(false);
+	const editAvatarPicker = useRef<HTMLInputElement>(null);
+
+	const openEditAgent = (a: AgentSummary) => {
+		setEditingAgent(a);
+		setEditName(a.name);
+		setEditDesc(a.description || "");
+		setEditAvatar(undefined);
+		setEditAvatarError("");
+	};
+
+	const submitEditAgent = async (e: React.FormEvent) => {
+		e.preventDefault();
+		if (!editingAgent || !editName.trim() || savingEdit) return;
+		setSavingEdit(true);
+		try {
+			await updateAgent(editingAgent.agent_id, {
+				name: editName.trim(),
+				description: editDesc.trim() || null,
+				...(editAvatar !== undefined ? { avatar_url: editAvatar } : {}),
+			});
+			setEditingAgent(null);
+		} finally {
+			setSavingEdit(false);
+		}
+	};
 
 	const submitAgent = async (e: React.FormEvent) => {
 		e.preventDefault();
@@ -125,10 +161,21 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 							<span className="identity">
 								<strong>
 									{a.name}
-									<span className="agentBadge">{a.is_builtin ? "官方" : "AI"}</span>
+									<span className="agentBadge">
+										{a.is_builtin ? t("agents.badgeOfficial") : t("agents.badgeAI")}
+									</span>
 								</strong>
 								<small>{a.description || t("agents.defaultDesc")}</small>
 							</span>
+						</button>
+						<button
+							type="button"
+							className="icon"
+							aria-label={t("agents.editTitle")}
+							title={t("agents.editTitle")}
+							onClick={() => openEditAgent(a)}
+						>
+							<Icon name="compose" size={16} />
 						</button>
 						{!a.is_builtin && (
 							<button
@@ -144,6 +191,101 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 					</div>
 				))}
 			</div>
+			{editAvatarSource && (
+				<AvatarCrop
+					image={editAvatarSource}
+					finish={(jpeg) => {
+						if (jpeg) setEditAvatar(jpeg);
+						editAvatarSource.close();
+						setEditAvatarSource(undefined);
+					}}
+				/>
+			)}
+			{editingAgent && !editAvatarSource && (
+				<Sheet
+					title={t("agents.editTitle")}
+					busy={savingEdit}
+					close={() => setEditingAgent(null)}
+					footer={
+						<>
+							<button type="button" disabled={savingEdit} onClick={() => setEditingAgent(null)}>
+								{t("common.cancel")}
+							</button>
+							<button
+								type="submit"
+								form="edit-agent-form"
+								className="primary"
+								disabled={!editName.trim() || savingEdit}
+							>
+								{savingEdit ? t("common.saving") : t("common.save")}
+							</button>
+						</>
+					}
+				>
+					<form
+						id="edit-agent-form"
+						className="drawForm"
+						onSubmit={(e) => {
+							e.preventDefault();
+							run(() => submitEditAgent(e));
+						}}
+					>
+						<div className="row">
+							<Avatar
+								name={editName || editingAgent.name}
+								src={editAvatar === undefined ? editingAgent.avatar_url : editAvatar}
+								kind="agent"
+								size={64}
+							/>
+							<input
+								ref={editAvatarPicker}
+								type="file"
+								hidden
+								accept="image/*"
+								onChange={(e) => {
+									const file = e.target.files?.[0];
+									e.target.value = "";
+									if (!file) return;
+									setEditAvatarError("");
+									void createImageBitmap(file)
+										.then((bmp) => setEditAvatarSource(bmp))
+										.catch(() => setEditAvatarError(t("profile.invalidImage")));
+								}}
+							/>
+							<button type="button" disabled={savingEdit} onClick={() => editAvatarPicker.current?.click()}>
+								{t("profile.changeAvatar")}
+							</button>
+							{(editAvatar === undefined ? editingAgent.avatar_url : editAvatar) && (
+								<button type="button" disabled={savingEdit} onClick={() => setEditAvatar(null)}>
+									{t("profile.removeAvatar")}
+								</button>
+							)}
+						</div>
+						{editAvatarError && <p role="alert">{editAvatarError}</p>}
+						<label>
+							<span>{t("agents.nameLabel")}</span>
+							<input
+								type="text"
+								maxLength={32}
+								placeholder={t("agents.namePlaceholder")}
+								value={editName}
+								onChange={(e) => setEditName(e.target.value)}
+								autoFocus
+							/>
+						</label>
+						<label>
+							<span>{t("agents.descLabel")}</span>
+							<input
+								type="text"
+								maxLength={160}
+								placeholder={t("agents.descPlaceholder")}
+								value={editDesc}
+								onChange={(e) => setEditDesc(e.target.value)}
+							/>
+						</label>
+					</form>
+				</Sheet>
+			)}
 			{creatingAgent && (
 				<Sheet
 					title={t("agents.createTitle")}

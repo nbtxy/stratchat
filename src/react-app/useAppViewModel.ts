@@ -745,6 +745,16 @@ export function useAppViewModel() {
 		});
 		await refreshAgents();
 	};
+	const updateAgent = async (
+		agentId: string,
+		payload: { name?: string; description?: string | null; avatar_url?: string | null },
+	) => {
+		await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+			method: "PATCH",
+			body: payload,
+		});
+		await Promise.all([refreshAgents(), refreshChats()]);
+	};
 	const deleteAgent = (agentId: string) =>
 		run(async () => {
 			await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}`, { method: "DELETE" });
@@ -800,6 +810,24 @@ export function useAppViewModel() {
 			await apiFetch(`/api/v1/conversations/${groupChat.conversation_id}`, {
 				method: "PATCH",
 				body: { title: trimmed },
+			});
+			await refreshChats();
+			return true;
+		} catch (err) {
+			report(err);
+			return false;
+		} finally {
+			setRenamingGroup(false);
+		}
+	};
+	const updateGroupAvatar = async (avatarUrl: string | null): Promise<boolean> => {
+		if (!groupChat || !isGroupOwner || renamingGroup) return false;
+		setError(null);
+		setRenamingGroup(true);
+		try {
+			await apiFetch(`/api/v1/conversations/${groupChat.conversation_id}`, {
+				method: "PATCH",
+				body: { avatar_url: avatarUrl },
 			});
 			await refreshChats();
 			return true;
@@ -872,6 +900,7 @@ export function useAppViewModel() {
 		isGroupOwner,
 		renamingGroup,
 		renameGroup,
+		updateGroupAvatar,
 		removableMembers,
 		removingMembers,
 		removeGroupMembers,
@@ -926,6 +955,7 @@ export function useAppViewModel() {
 			outgoing,
 			agents,
 			createAgent,
+			updateAgent,
 			deleteAgent,
 			startAgentChat,
 			run,

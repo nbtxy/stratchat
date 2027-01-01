@@ -36,12 +36,14 @@ export interface Conversation {
 	conversation_id: string;
 	type: string;
 	title: string | null;
+	avatar_url?: string | null;
 	members: Array<{
 		principal_id: string;
 		principal_type: string;
 		role?: string;
 		display_name: string | null;
 		avatar_url: string | null;
+		is_builtin?: boolean;
 	}>;
 }
 

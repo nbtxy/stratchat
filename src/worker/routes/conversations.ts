@@ -5,7 +5,9 @@ import { z } from "zod";
 import { agents, conversationMembers, conversations, friendships, users } from "../db/schema";
 import type { AppEnv } from "../env";
 import { getAuth, requireUser } from "../lib/auth";
+import { avatarDataPrefix, deleteAvatar, storeAvatar } from "../lib/avatar";
 import { makePairKey, prefixedId } from "../lib/crypto";
+import { OFFICIAL_DEALER_PERSONA_KEY } from "../lib/dealerSkills";
 import { notifyOnlineMembers } from "../lib/inbox";
 import { signGroupInviteToken, verifyGroupInviteToken } from "../lib/tokens";
 import { MAX_GROUP_MEMBERS, MAX_MESSAGE_LENGTH, MAX_THUMBNAIL_BYTES } from "../limits";
@@ -31,9 +33,14 @@ const removeMembersSchema = z.object({
 	member_user_ids: z.array(z.string().trim().min(1)).min(1).max(50),
 });
 
-const renameGroupSchema = z.object({
-	title: z.string().trim().min(1).max(80),
-});
+const renameGroupSchema = z
+	.object({
+		title: z.string().trim().min(1).max(80).optional(),
+		avatar_url: z.string().max(180000).startsWith(avatarDataPrefix).nullable().optional(),
+	})
+	.refine((d) => d.title !== undefined || d.avatar_url !== undefined, {
+		message: "Nothing to update",
+	});
 
 const joinGroupSchema = z.object({
 	code: z.string().trim().min(1).max(2048),
@@ -124,9 +131,11 @@ conversationRoutes.get("/", async (c) => {
 				role: conversationMembers.role,
 				display_name: users.displayName,
 				avatar_url: users.avatarUrl,
+				persona_key: agents.personaKey,
 			})
 			.from(conversationMembers)
 			.innerJoin(users, eq(users.userId, conversationMembers.userId))
+			.leftJoin(agents, eq(agents.agentId, users.userId))
 			.where(inArray(conversationMembers.conversationId, myChats))
 			.all(),
 	]);
@@ -157,10 +166,13 @@ conversationRoutes.get("/", async (c) => {
 			created_at: conv.createdAt,
 			updated_at: conv.updatedAt,
 			last_read_seq: lastRead,
-			members: (byChat.get(conv.conversationId) ?? []).map(({ conversationId, ...member }) => ({
-				...member,
-				principal_type: member.principal_type || "user",
-			})),
+			members: (byChat.get(conv.conversationId) ?? []).map(
+				({ conversationId, persona_key, ...member }) => ({
+					...member,
+					principal_type: member.principal_type || "user",
+					...(persona_key === OFFICIAL_DEALER_PERSONA_KEY ? { is_builtin: true } : {}),
+				}),
+			),
 		};
 	});
 
@@ -523,7 +535,7 @@ conversationRoutes.post("/:conversationId/leave", async (c) => {
 conversationRoutes.patch("/:conversationId", validateBody(renameGroupSchema), async (c) => {
 	const auth = getAuth(c);
 	const conversationId = c.req.param("conversationId");
-	const { title } = c.req.valid("json");
+	const body = c.req.valid("json");
 	const db = c.get("db");
 
 	const membership = await assertMember(db, conversationId, auth.userId);
@@ -539,19 +551,40 @@ conversationRoutes.patch("/:conversationId", validateBody(renameGroupSchema), as
 		throw new ApiError(400, "invalid_request");
 	}
 
+	const nextTitle = body.title ?? conv.title;
+	const changingAvatar = body.avatar_url !== undefined;
+	const storedAvatar = body.avatar_url ? await storeAvatar(c.env, body.avatar_url) : body.avatar_url;
+	const nextAvatarUrl = changingAvatar ? (storedAvatar ?? null) : conv.avatarUrl;
 	const now = Date.now();
-	await db
-		.update(conversations)
-		.set({ title, updatedAt: now })
-		.where(eq(conversations.conversationId, conversationId));
+	try {
+		await db
+			.update(conversations)
+			.set({
+				title: nextTitle,
+				...(changingAvatar ? { avatarUrl: nextAvatarUrl } : {}),
+				updatedAt: now,
+			})
+			.where(eq(conversations.conversationId, conversationId));
+	} catch (error) {
+		c.executionCtx.waitUntil(deleteAvatar(c.env, storedAvatar));
+		throw error;
+	}
+	if (changingAvatar && conv.avatarUrl) {
+		c.executionCtx.waitUntil(deleteAvatar(c.env, conv.avatarUrl));
+	}
 
 	c.executionCtx.waitUntil(
 		notifyOnlineMembers(c.env, conversationId, "conversation.updated", {
 			conversation_id: conversationId,
-			title,
+			title: nextTitle,
+			avatar_url: nextAvatarUrl,
 		}),
 	);
-	return c.json({ conversation_id: conversationId, title });
+	return c.json({
+		conversation_id: conversationId,
+		title: nextTitle,
+		avatar_url: nextAvatarUrl,
+	});
 });
 
 conversationRoutes.post("/:conversationId/invite", async (c) => {
